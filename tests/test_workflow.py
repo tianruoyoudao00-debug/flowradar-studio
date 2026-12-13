@@ -163,6 +163,7 @@ def fake_script_data():
     return {'script_json':body['scenes'],'exploration_json':body['exploration'],'titles_json':body['titles'],'qa_warnings_json':[],'status':'scripted'}
 
 def test_daily_round_scans_both_and_only_scripts_high_candidates(client,monkeypatch):
+    db.save_settings({'auto_script':True})
     calls=[]; written=[]
     existing=make_project(); db.update(existing['id'],score=99,**fake_script_data())
     db.insert({'module':'pipeline','full_name':'test/low','url':'','score':79,'score_breakdown':{'value':79}})
@@ -198,6 +199,7 @@ def test_real_scheduler_invokes_daily_round(client,monkeypatch):
     assert calls==['pipeline','trending']
 
 def test_daily_does_not_overwrite_concurrent_manual_edit(client,monkeypatch):
+    db.save_settings({'auto_script':True})
     p=make_project(); db.update(p['id'],score=90,score_breakdown={'value':90})
     async def scan(module): return {'added':0,'skipped':0,'errors':[]}
     async def generate(project):
@@ -298,3 +300,42 @@ def test_models_missing_key_and_invalid_provider(client,monkeypatch):
     monkeypatch.setattr(ai_engine,'environment_key',lambda name:'')
     assert client.get('/api/models?provider=soclaas').status_code==400
     assert client.get('/api/models?provider=untrusted').status_code==422
+
+def test_explicit_project_entry_links():
+    from backend.access import project_links
+    readme='''[Quick Start](docs/quickstart.md)
+    [Live Demo](https://demo.example.com)
+    [![Deploy with Vercel](https://vercel.com/button.svg)](https://vercel.com/new/clone?repository-url=https://github.com/owner/repo)
+    [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/owner/repo)
+    [Deploy now](javascript:alert)
+    [Sponsor](https://donate.example.com)
+    ![Screenshot](https://images.example.com/a.png)
+    '''
+    links=project_links(readme,'https://github.com/owner/repo','https://official.example.com')
+    assert {link['kind'] for link in links}=={'repository','homepage','docs','demo','deploy'}
+    assert any(l['url']=='https://github.com/owner/repo/blob/HEAD/docs/quickstart.md' for l in links)
+    assert not any('donate' in l['url'] or 'images.' in l['url'] or l['url'].startswith('javascript:') for l in links)
+    assert any(l['url'].startswith('https://render.com/deploy?') for l in links)
+    assert not any(l['url'].endswith('.svg') for l in links)
+
+def test_project_without_entry_does_not_invent_deploy_link():
+    from backend.access import project_links
+    assert project_links('No deployment links','https://github.com/owner/repo')==[{'label':'项目仓库','url':'https://github.com/owner/repo','kind':'repository'}]
+    assert not project_links('[Live Demo](https://127.0.0.1)','javascript:alert(1)')
+
+def test_saved_projects_persist_without_changing_production_state(client):
+    p=make_project(); db.update(p['id'],**fake_script_data())
+    saved=client.patch(f"/api/projects/{p['id']}/saved",json={'saved':True})
+    assert saved.status_code==200 and saved.json()['is_saved']
+    assert saved.json()['status']=='scripted' and len(saved.json()['script_json'])==8
+    assert client.get('/api/projects').json()[0]['is_saved']
+    assert not client.patch(f"/api/projects/{p['id']}/saved",json={'saved':False}).json()['is_saved']
+
+def test_daily_discovery_does_not_generate_scripts_by_default(client,monkeypatch):
+    p=make_project(); db.update(p['id'],score=90,score_breakdown={'value':90})
+    async def scan(module): return {'added':0,'skipped':0,'errors':[]}
+    async def forbidden(project): raise AssertionError('编剧不应自动执行')
+    monkeypatch.setattr(scanner,'scan',scan); monkeypatch.setattr(ai_engine,'script',forbidden)
+    client.post('/api/scan-all'); result=wait_daily(client)
+    assert result['report']['scripts']==[] and result['report']['errors']==[]
+    assert db.get(p['id'])['status']=='candidate'

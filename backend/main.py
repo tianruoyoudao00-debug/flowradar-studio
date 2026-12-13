@@ -66,7 +66,7 @@ async def run_daily(jid):
             except Exception:
                 report['errors'].append({'module':module,'stage':'scan','message':'扫描失败，请检查网络、平台限流与配置'})
             update_job(jid,report)
-        if s.get('auto_script',True):
+        if s.get('auto_script',False):
             report['phase']='scripting'
             if not ai_engine.config()[0]:
                 report['errors'].append({'stage':'script','message':'模型密钥未配置，已跳过自动评分与剧本生成'})
@@ -162,6 +162,14 @@ def projects(module:Module='pipeline',include_rejected:bool=False):
 
 @app.get('/api/projects/{pid}')
 def detail(pid:int): return project(pid)
+
+class SavedProject(BaseModel):
+    saved:bool
+
+@app.patch('/api/projects/{pid}/saved')
+def save_project(pid:int,body:SavedProject):
+    project(pid)
+    return db.update(pid,is_saved=int(body.saved))
 
 @app.post('/api/scan/{module}',status_code=202)
 async def scan(module:Module): return await start_scan(module)
@@ -317,7 +325,7 @@ class Settings(BaseModel):
     weights_trending:list[int]=Field(default=[35,30,20,15],min_length=4,max_length=4)
     schedule_enabled:bool=False
     schedule_hour:int=Field(default=9,ge=0,le=23)
-    auto_script:bool=True
+    auto_script:bool=False
     score_threshold:int=Field(default=80,ge=0,le=100)
     scan_limit:int=Field(default=8,ge=1,le=30)
 

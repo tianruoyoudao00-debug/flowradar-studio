@@ -93,6 +93,7 @@ async def repository(full_name,module,source='manual_url',channel='手动投喂'
     video=await heat(readme,repo['name'])
     age=max(1,(datetime.now(timezone.utc)-datetime.fromisoformat(repo['created_at'].replace('Z','+00:00'))).days)
     project=dict(module=module,source_type=source,source_channel=channel,full_name=full_name,url=repo['html_url'],stars=repo['stargazers_count'],star_velocity=round(repo['stargazers_count']/age,2),readme_excerpt=readme[:22000],media_urls_json=list(dict.fromkeys(media))[:12],has_video_platform=int(bool(video['links'])),video_max_views=video['max_views'],video_heat_json=video,hook=repo.get('description') or '待评估',cons_warning='尚未进行智能评估，请核对部署成本与许可。')
+    project['homepage']=repo.get('homepage') or ''
     if ai_engine.config()[0]:
         try: project.update(await ai_engine.score(project))
         except Exception: project['cons_warning']='智能评分未完成，可在项目中重试；请核对部署成本与许可。'

@@ -1,53 +1,54 @@
-const $ = (s) => document.querySelector(s),
-  esc = (s) =>
-    String(s ?? "").replace(
-      /[&<>"']/g,
-      (c) =>
-        ({
-          "&": "&amp;",
-          "<": "&lt;",
-          ">": "&gt;",
-          '"': "&quot;",
-          "'": "&#39;",
-        })[c],
-    );
-let module = "pipeline",
-  projects = [],
+const $ = (s) => document.querySelector(s);
+const esc = (s) =>
+  String(s ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+let module = localStorage.getItem("flowradar.module") || "pipeline";
+if (!["pipeline", "trending"].includes(module)) module = "pipeline";
+let projects = [],
   settings = {},
   jobList = [],
-  toastTimer;
+  filter = "all",
+  toastTimer,
+  refreshVersion = 0;
+const projectCache = {};
 async function api(path, method = "GET", body) {
-  const opt = { method };
-  if (body instanceof FormData) opt.body = body;
-  else if (body !== undefined) {
-    opt.headers = { "Content-Type": "application/json" };
-    opt.body = JSON.stringify(body);
+  const options = { method };
+  if (body !== undefined) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(body);
   }
-  const r = await fetch("/api" + path, opt);
-  const d = await r.json();
-  if (!r.ok)
+  const response = await fetch("/api" + path, options);
+  const data = await response.json();
+  if (!response.ok)
     throw Error(
-      typeof d.detail === "string" ? d.detail : JSON.stringify(d.detail),
+      typeof data.detail === "string"
+        ? data.detail
+        : JSON.stringify(data.detail),
     );
-  return d;
+  return data;
 }
 function toast(message, error = false) {
   clearTimeout(toastTimer);
   $("#toast").textContent = message;
   $("#toast").className = error ? "error" : "";
   $("#toast").hidden = false;
-  toastTimer = setTimeout(() => ($("#toast").hidden = true), 6500);
+  toastTimer = setTimeout(() => ($("#toast").hidden = true), 5000);
 }
-function bind(id, fn) {
-  $(id).onclick = async (e) => {
-    const b = e.currentTarget;
-    b.disabled = true;
+function bind(selector, callback) {
+  $(selector).onclick = async (e) => {
+    const button = e.currentTarget;
+    button.disabled = true;
     try {
-      await fn(e);
+      await callback(e);
     } catch (error) {
       toast(error.message, true);
     } finally {
-      b.disabled = false;
+      button.disabled = false;
     }
   };
 }
@@ -57,144 +58,240 @@ function modal(title, content) {
   if (!$("#modal").open) $("#modal").showModal();
 }
 $("#close-modal").onclick = () => $("#modal").close();
-const names = {
-  candidate: "雷达初筛池",
-  scripted: "探索剧本待审",
-  audio_ready: "配音轨制作",
-  ready_for_render: "制片包就绪",
-  published: "已发布归档",
-  rejected: "已淘汰",
+$("#modal").onclick = (e) => {
+  if (e.target === $("#modal")) {
+    const rect = $("#modal").getBoundingClientRect();
+    if (
+      e.clientX < rect.left ||
+      e.clientX > rect.right ||
+      e.clientY < rect.top ||
+      e.clientY > rect.bottom
+    )
+      $("#modal").close();
+  }
 };
-const hints = {
-  candidate: "01 / DISCOVER",
-  scripted: "02 / EXPLORE & WRITE",
-  audio_ready: "03 / VOICE & REVIEW",
-  ready_for_render: "04 / READY TO RENDER",
-  published: "05 / PUBLISHED",
-};
-const btn = (action, text, id) =>
-  `<button data-action="${action}" data-id="${id}">${text}</button>`;
-function card(p) {
-  let actions = btn("detail", "查看详情", p.id);
-  if (p.status === "candidate")
-    actions +=
-      btn("score", "智能评分", p.id) + btn("script", "生成探索剧本", p.id);
-  if (p.status === "scripted")
-    actions += btn("edit", "审阅分镜", p.id) + btn("upload", "上传配音", p.id);
-  if (p.status === "audio_ready")
-    actions +=
-      btn("upload", "替换配音", p.id) + btn("package", "打包就绪", p.id);
-  if (p.status === "ready_for_render")
-    actions +=
-      `<a class="tag green" href="/api/projects/${p.id}/package">下载制片包 ↓</a>` +
-      btn("publish", "标记已发布", p.id);
-  if (["audio_ready", "ready_for_render"].includes(p.status))
-    actions += btn("back", "退回剧本", p.id);
-  if (p.status === "rejected") actions += btn("restore", "恢复到初筛", p.id);
-  else actions += btn("reject", "淘汰", p.id);
-  const heat = p.video_heat_json;
-  let heatLabel =
-    heat.search_status === "ok" && p.video_max_views === 0
-      ? "蓝海线索 · 搜索未命中"
-      : p.video_max_views
-        ? `视频最高 ${(p.video_max_views / 10000).toFixed(1)} 万播放`
-        : "热度待验证";
-  return `<article class="card"><div class="card-top"><span>☆ ${p.stars.toLocaleString()} · ${p.star_velocity}/天</span><span class="score">${Object.keys(p.score_breakdown).length ? p.score : "—"}<small> /100</small></span></div><h3>${esc(p.full_name)}</h3>${p.deploy_level ? `<span class="tag">${esc(p.deploy_level)}</span>` : ""}<span class="tag">${heatLabel}</span><p>${esc(p.hook)}</p>${p.status === "scripted" ? `<span class="tag ${p.qa_warnings_json.length ? "" : "green"}">${p.qa_warnings_json.length ? "⚠ " + p.qa_warnings_json.length + " 项质检提醒" : "✓ 质检通过"}</span>` : ""}${p.status === "ready_for_render" ? "<p>全部制片资产已打包，等待下游渲染器接入。</p>" : ""}${p.status === "published" ? `<p><a href="${esc(safeUrl(p.published_url))}" target="_blank" rel="noopener">查看发布视频 ↗</a></p>` : ""}<p class="warning">⚠ ${esc(p.cons_warning)}</p>${p.audio_json.map((a) => `<audio controls preload="none" src="/api/projects/${p.id}/audio/${encodeURIComponent(a.name)}"></audio><p>配音 ${a.duration_seconds} 秒</p>`).join("")}<div class="card-bottom">${actions}</div></article>`;
-}
 function safeUrl(value) {
   try {
     const u = new URL(value);
-    return ["https:", "http:"].includes(u.protocol) ? u.href : "#";
+    return ["https:", "http:"].includes(u.protocol) &&
+      !u.username &&
+      !u.password
+      ? u.href
+      : null;
   } catch {
-    return "#";
+    return null;
   }
 }
-function render() {
-  const q = $("#search").value.toLowerCase(),
-    filtered = projects.filter((p) =>
-      [p.full_name, p.hook, p.deploy_level].join(" ").toLowerCase().includes(q),
+const count = (n) =>
+  new Intl.NumberFormat("en", {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(n || 0);
+const projectName = (p) => p.full_name.split("/").pop();
+function logo(p) {
+  return `<span class="project-logo v${p.id % 4}" aria-hidden="true">${esc(projectName(p).slice(0, 1).toUpperCase())}</span>`;
+}
+function score(p) {
+  return Object.keys(p.score_breakdown || {}).length ? p.score : "—";
+}
+function favorite(p) {
+  return `<button class="save-button ${p.is_saved ? "saved" : ""}" data-save="${p.id}" aria-label="${p.is_saved ? "取消收藏" : "收藏"} ${esc(projectName(p))}" aria-pressed="${!!p.is_saved}" title="${p.is_saved ? "取消收藏" : "收藏项目"}">${p.is_saved ? "★" : "☆"}</button>`;
+}
+function linksFor(p) {
+  return (p.access_links || []).filter((x) => safeUrl(x.url));
+}
+function repoLink(p) {
+  return linksFor(p).find((x) => x.kind === "repository");
+}
+function entryLink(p) {
+  const links = linksFor(p);
+  return (
+    links.find((x) => x.kind === "deploy") ||
+    links.find((x) => x.kind === "demo") ||
+    links.find((x) => x.kind === "homepage") ||
+    links.find((x) => x.kind === "docs")
+  );
+}
+function anchor(url, label, classes = "") {
+  return `<a class="${classes}" href="${esc(safeUrl(url))}" target="_blank" rel="noopener noreferrer">${esc(label)} <span aria-hidden="true">↗</span></a>`;
+}
+function deployTags(p) {
+  const raw = p.deploy_level || "",
+    readme = p.readme_excerpt || "";
+  const tags = [];
+  if (/docker/i.test(raw) || /docker (compose|run)/i.test(readme))
+    tags.push("Docker 部署");
+  if (/n8n/i.test(p.full_name + " " + raw)) tags.push("n8n 工作流");
+  if (/dify/i.test(p.full_name + " " + raw)) tags.push("Dify");
+  if (/webui|web ui|可视化/i.test(raw + " " + p.hook)) tags.push("可视化界面");
+  if (/api|接口/i.test(p.hook)) tags.push("API 接入");
+  if (!tags.length)
+    tags.push(
+      /高/.test(raw)
+        ? "需配置运行环境"
+        : /低/.test(raw)
+          ? "较低部署门槛"
+          : "查看部署说明",
     );
-  const statuses = [
-    "candidate",
-    "scripted",
-    "audio_ready",
-    "ready_for_render",
-    "published",
-    ...($("#rejected").checked ? ["rejected"] : []),
-  ];
-  $("#board").style.gridTemplateColumns =
-    `repeat(${statuses.length},minmax(232px,1fr))`;
-  $("#board").innerHTML = statuses
-    .map((s) => {
-      const items = filtered.filter((p) => p.status === s);
-      return `<div class="column"><div class="column-title"><span class="dot"></span>${names[s]}<b>${items.length}</b></div><div class="column-sub">${hints[s] || "HISTORY / 去重保留"}</div>${items.length ? items.map(card).join("") : `<div class="empty"><b>${s === "candidate" ? "⌕" : "◇"}</b>${s === "candidate" ? "扫描雷达或投喂一个项目" : "等待上一阶段的创作交付"}</div>`}</div>`;
-    })
-    .join("");
-  $("#stat-total").textContent = projects.filter(
-    (p) => p.status !== "rejected",
+  return tags.slice(0, 3);
+}
+function pipelineCard(p) {
+  const repo = repoLink(p),
+    entry = entryLink(p),
+    extra = linksFor(p).filter((x) => x !== repo && x !== entry);
+  const title = repo ? anchor(repo.url, projectName(p)) : esc(projectName(p));
+  const caution =
+    p.cons_warning || "运行前请核对项目文档、所需密钥与运行环境。";
+  return `<article class="project-card"><div class="project-heading">${logo(p)}<div class="project-identity"><h2>${title}</h2><div class="owner">${esc(p.full_name.split("/")[0])} / ${esc(projectName(p))}</div></div><div class="score">${score(p)}<small>综合评分</small></div></div><p class="description" title="${esc(p.hook)}">${esc(p.hook || "项目说明待补充，可先查看仓库文档。")}</p><div class="tags">${p.score >= 80 ? '<span class="tag green">值得一试</span>' : ""}${deployTags(
+    p,
+  )
+    .map((t) => `<span class="tag">${esc(t)}</span>`)
+    .join(
+      "",
+    )}</div><div class="project-metrics"><span>☆ <strong>${count(p.stars)}</strong> Stars</span><span title="Stars 除以创建天数，并非最近一天新增">↗ ${count(p.star_velocity)} Stars / 天均</span><span class="video">${p.video_max_views ? "视频热度 " + count(p.video_max_views) : "视频热度待验证"}</span></div><details><summary>部署门槛与使用注意</summary><p>${esc(p.deploy_level || "部署方式待确认")}<br>${esc(caution)}</p>${extra.length ? `<div class="extra-links">${extra.map((l) => anchor(l.url, l.label)).join("")}</div>` : ""}</details><div class="project-actions">${repo ? anchor(repo.url, repo.label, entry ? "" : "main-link") : '<span class="no-link">暂无项目链接</span>'}${entry ? anchor(entry.url, entry.label, "main-link") : ""}${favorite(p)}</div></article>`;
+}
+function trendRow(p, index) {
+  const repo = repoLink(p),
+    entry = entryLink(p),
+    target = repo || entry;
+  return `<article class="trend-row"><span class="rank ${index < 3 ? "top" : ""}">${String(index + 1).padStart(2, "0")}</span><div class="trend-project"><div class="project-heading">${logo(p)}<div class="project-identity"><h2>${target ? anchor(target.url, projectName(p)) : esc(projectName(p))}</h2><div class="owner">${esc(p.full_name)}</div></div></div><div class="trend-description" title="${esc(p.hook)}">${esc(p.hook || "暂无描述")}</div></div><div class="trend-number trend-stars">${count(p.stars)}<small>Stars</small></div><div class="trend-number trend-velocity" title="Stars 除以创建天数，并非最近一天新增">+${count(p.star_velocity)}<small>Stars / 天均</small></div><div class="trend-score">${score(p)}</div><div class="trend-actions">${target ? anchor(target.url, repo ? "项目仓库" : target.label) : '<span class="no-link">暂无链接</span>'}${favorite(p)}</div></article>`;
+}
+function render() {
+  const query = $("#search").value.trim().toLowerCase();
+  let items = projects.filter(
+    (p) =>
+      (filter !== "high" || p.score >= 80) &&
+      (filter !== "saved" || p.is_saved) &&
+      [p.full_name, p.hook, p.deploy_level]
+        .join(" ")
+        .toLowerCase()
+        .includes(query),
+  );
+  const order = $("#sort").value;
+  items.sort((a, b) =>
+    order === "stars"
+      ? b.stars - a.stars
+      : order === "velocity"
+        ? b.star_velocity - a.star_velocity
+        : order === "newest"
+          ? b.id - a.id
+          : b.score - a.score || b.stars - a.stars,
+  );
+  $("#stat-total").textContent = projects.length;
+  $("#stat-high").textContent = projects.filter((p) => p.score >= 80).length;
+  $("#stat-links").textContent = projects.filter((p) =>
+    linksFor(p).some((x) => ["deploy", "demo", "homepage"].includes(x.kind)),
   ).length;
-  $("#stat-high").textContent = projects.filter(
-    (p) => p.status === "candidate" && p.score >= 80,
-  ).length;
-  $("#stat-active").textContent = projects.filter((p) =>
-    ["scripted", "audio_ready"].includes(p.status),
-  ).length;
-  $("#stat-ready").textContent = projects.filter(
-    (p) => p.status === "ready_for_render",
-  ).length;
+  $("#tab-total").textContent = projects.length;
+  $("#tab-saved").textContent = projects.filter((p) => p.is_saved).length;
+  $("#results-summary").textContent =
+    `${filter === "saved" ? "我的收藏" : filter === "high" ? "综合评分 ≥ 80" : "全部项目"} · ${items.length} 个结果`;
+  $("#board").className = module === "pipeline" ? "project-grid" : "trend-list";
+  if (!items.length) {
+    $("#board").innerHTML =
+      `<div class="empty"><b>${filter === "saved" ? "☆" : "⌕"}</b>${filter === "saved" ? "还没有收藏项目" : query ? "没有找到匹配的项目" : "暂时没有符合条件的项目"}<p>${filter === "saved" ? "点击项目旁的星标，下次更容易找到。" : "试试调整筛选条件，或发现一批新项目。"}</p></div>`;
+    return;
+  }
+  $("#board").innerHTML =
+    module === "pipeline"
+      ? items.map(pipelineCard).join("")
+      : `<div class="trend-head"><span>#</span><span>项目 / 它能做什么</span><span class="trend-stars">社区关注</span><span class="trend-velocity">平均增长</span><span>评分</span><span style="text-align:right">项目入口</span></div>${items.map(trendRow).join("")}`;
+}
+function updateModule() {
+  const pipeline = module === "pipeline";
+  $("#nav-pipeline").classList.toggle("active", pipeline);
+  $("#nav-trending").classList.toggle("active", !pipeline);
+  $("#breadcrumb").textContent = pipeline ? "可落地流水线" : "热门黑马";
+  $("#eyebrow").textContent = pipeline
+    ? "AUTOMATION, READY TO RUN"
+    : "SMALL PROJECTS. BIG POTENTIAL.";
+  $("#heading").innerHTML = pipeline
+    ? "发现能直接跑起来的<span>流水线。</span>"
+    : "下一个好工具，<span>先发现。</span>";
+  $("#subheading").textContent = pipeline
+    ? "少看概念，多看落地。找到值得用的自动化项目，从这里直接开始。"
+    : "从开源社区的新变化中，挑选值得关注和实际体验的项目。";
+  $("#view-description").textContent = pipeline
+    ? "自动化方案 · 仓库与部署入口一步可达"
+    : "新锐开源项目 · 按关注度与实用价值发现";
 }
 async function refresh() {
-  projects = await api(
-    `/projects?module=${module}&include_rejected=${$("#rejected").checked}`,
-  );
+  const version = ++refreshVersion,
+    current = module;
+  const list = await api("/projects?module=" + current);
+  if (version !== refreshVersion || current !== module) return;
+  projects = list;
+  projectCache[current] = list;
+  $("#count-" + current).textContent = list.length;
   render();
+}
+async function loadCounts() {
+  const other = module === "pipeline" ? "trending" : "pipeline";
+  const list = await api("/projects?module=" + other);
+  projectCache[other] = list;
+  $("#count-" + other).textContent = list.length;
 }
 async function loadSettings() {
   settings = await api("/settings");
   $("#key-banner").hidden = settings.ai_configured;
   $("#schedule-summary").textContent = settings.schedule_enabled
-    ? `◷ 网页自动更新已开启 · 每天北京时间 ${String(settings.schedule_hour).padStart(2, "0")}:00 扫描两个模块${settings.auto_script ? `，为 ≥${settings.score_threshold} 分项目生成待审剧本` : ""} · 下次：${settings.next_scan_at ? new Date(settings.next_scan_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) : "等待后台安排"}`
-    : "◷ 网页自动更新未开启，可在设置中启用每日扫描与高分项目编剧。";
+    ? `每日 ${String(settings.schedule_hour).padStart(2, "0")}:00 自动更新`
+    : "自动更新未开启";
+  $("#schedule-open").title = settings.next_scan_at
+    ? "下次更新：" +
+      new Date(settings.next_scan_at).toLocaleString("zh-CN", {
+        timeZone: "Asia/Shanghai",
+        hour12: false,
+      })
+    : "设置网页后台每日扫描";
 }
 function jobReport(j) {
-  const r = j.report;
-  const scans =
-    j.module === "daily" ? Object.entries(r.scans || {}) : [[j.module, r]];
-  const errors = [
-    ...(r.errors || []),
-    ...(j.module === "daily" ? scans.flatMap(([, s]) => s.errors || []) : []),
-  ];
-  return `${scans.map(([m, s]) => `<p class="hint">${m === "pipeline" ? "流水线" : "热门黑马"}：新增 ${s.added || 0} 个，跳过 ${s.skipped || 0} 个</p>`).join("")}${r.current_project ? `<p>正在生成剧本：${esc(r.current_project)}</p>` : ""}${(r.scripts || []).map((p) => `<p class="hint">✓ ${esc(p.name)} · ${p.score} 分 · ${p.qa_warnings.length ? "有质检提醒，待审阅" : "质检通过，待审阅"}</p>`).join("")}${errors.map((e) => `<p class="warning">${esc(typeof e === "string" ? e : e.message || "任务出现问题，请重试")}</p>`).join("")}`;
+  const r = j.report,
+    scans =
+      j.module === "daily" ? Object.entries(r.scans || {}) : [[j.module, r]],
+    errors = [
+      ...(r.errors || []),
+      ...(j.module === "daily" ? scans.flatMap(([, s]) => s.errors || []) : []),
+    ];
+  return `${scans.map(([m, s]) => `<p class="hint">${m === "pipeline" ? "流水线" : "热门黑马"}：新增 ${s.added || 0} 个，跳过 ${s.skipped || 0} 个</p>`).join("")}${errors.map((e) => `<p class="warning">${esc(typeof e === "string" ? e : e.message || "更新未完成，请稍后重试")}</p>`).join("")}`;
+}
+function displayJobs() {
+  modal(
+    "项目更新记录",
+    jobList.length
+      ? jobList
+          .map(
+            (j) =>
+              `<section class="job"><b>${esc({ daily: "双模块每日更新", pipeline: "流水线扫描", trending: "热门黑马扫描" }[j.module] || j.module)} · ${esc({ running: "更新中", done: "已完成", failed: "未完成" }[j.state] || j.state)}</b><p class="hint">${new Date(j.created_at).toLocaleString("zh-CN")}</p>${jobReport(j)}</section>`,
+          )
+          .join("")
+      : '<div class="empty">还没有更新记录<p>发现新项目后，结果会记录在这里。</p></div>',
+  );
 }
 async function jobs() {
   jobList = await api("/jobs");
-  $("#jobs").innerHTML = jobList.length
-    ? jobList
-        .map(
-          (j) =>
-            `<div class="job"><b>${esc({ daily: "双模块每日更新", pipeline: "流水线扫描", trending: "热门黑马扫描" }[j.module] || j.module)} · ${esc({ running: j.report.phase === "scripting" ? "生成剧本中" : "扫描中", done: "已完成", failed: "失败" }[j.state] || j.state)}</b><p class="hint">${new Date(j.created_at).toLocaleString()}</p>${jobReport(j)}</div>`,
-        )
-        .join("")
-    : '<div class="empty">还没有扫描记录。开始扫描后，可在这里查看真实抓取结果与失败原因。</div>';
   const active = jobList.find((j) => j.state === "running");
   $("#job-banner").hidden = !active;
   if (active)
     $("#job-banner").textContent =
-      active.report.phase === "scripting"
-        ? `◌ 正在为高分候选生成剧本：${active.report.current_project || "准备中"}，结果将自动进入待审看板。`
-        : "◌ 雷达正在抓取仓库、验证视频热度并评分，看板会自动更新。";
+      "◌ 正在扫描项目、读取部署入口并评分，完成后会自动更新列表。";
   $("#scan").disabled = !!active;
+  return !!active;
 }
-async function switchModule(m) {
-  module = m;
-  $("#nav-pipeline").classList.toggle("active", m === "pipeline");
-  $("#nav-trending").classList.toggle("active", m === "trending");
-  $("#breadcrumb").textContent =
-    m === "pipeline" ? "可落地流水线" : "热门黑马项目";
-  $("#heading").innerHTML =
-    m === "pipeline"
-      ? "让好项目，成为好内容<span>。</span>"
-      : "捕捉下一个，值得讲的黑马<span>。</span>";
+async function switchModule(next) {
+  module = next;
+  localStorage.setItem("flowradar.module", next);
+  filter = "all";
+  $("#search").value = "";
+  document.querySelectorAll("[data-filter]").forEach((b) => {
+    b.classList.toggle("selected", b.dataset.filter === "all");
+    b.setAttribute("aria-selected", b.dataset.filter === "all");
+  });
+  updateModule();
+  if (projectCache[next]) {
+    projects = projectCache[next];
+    render();
+  }
   await refresh();
 }
 bind("#nav-pipeline", () => switchModule("pipeline"));
@@ -204,29 +301,31 @@ bind("#refresh", async () => {
   await jobs();
 });
 $("#search").oninput = render;
-$("#rejected").onchange = () => refresh().catch((e) => toast(e.message, true));
-$("#show-board").onclick = () => {
-  $("#board").hidden = false;
-  $("#jobs").hidden = true;
-  $("#show-board").className = "selected";
-  $("#show-jobs").className = "";
-};
-$("#show-jobs").onclick = () => {
-  $("#board").hidden = true;
-  $("#jobs").hidden = false;
-  $("#show-board").className = "";
-  $("#show-jobs").className = "selected";
-  jobs().catch((e) => toast(e.message, true));
-};
+$("#sort").onchange = render;
+document.querySelectorAll("[data-filter]").forEach(
+  (button) =>
+    (button.onclick = () => {
+      filter = button.dataset.filter;
+      document.querySelectorAll("[data-filter]").forEach((b) => {
+        b.classList.toggle("selected", b === button);
+        b.setAttribute("aria-selected", b === button);
+      });
+      render();
+    }),
+);
+bind("#show-jobs", async () => {
+  await jobs();
+  displayJobs();
+});
 bind("#scan", async () => {
   await api("/scan/" + module, "POST");
-  toast("雷达任务已启动，可在扫描记录中查看进度");
+  toast("正在发现新项目，可在更新记录中查看结果");
   await jobs();
 });
 bind("#manual", async () => {
   modal(
-    "投喂一个值得探索的灵感",
-    `<p class="hint">支持 GitHub 仓库首页、公开论文摘要页链接，或直接粘贴技术说明。PDF 请粘贴摘要。历史项目自动去重。</p><label class="field">仓库链接 / 论文摘要 / 技术想法<textarea id="manual-text" rows="7" placeholder="https://github.com/owner/repo"></textarea></label><div class="form-actions"><button id="submit-manual" class="primary">评估并加入当前模块</button></div>`,
+    "添加一个自动化项目",
+    '<p class="hint">粘贴 GitHub 仓库首页或项目链接，也可以补充技术方案。系统会读取说明并评估。</p><label class="field">项目链接 / 方案说明<textarea id="manual-text" rows="5" placeholder="https://github.com/owner/repository"></textarea></label><div class="form-actions"><button id="submit-manual" class="primary">添加到当前模块</button></div>',
   );
   bind("#submit-manual", async () => {
     await api("/projects/manual", "POST", {
@@ -234,15 +333,33 @@ bind("#manual", async () => {
       text: $("#manual-text").value,
     });
     $("#modal").close();
-    toast("已收录项目");
     await refresh();
+    toast("项目已添加");
   });
 });
+$("#board").onclick = async (event) => {
+  const button = event.target.closest("[data-save]");
+  if (!button) return;
+  const p = projects.find((p) => p.id === Number(button.dataset.save));
+  button.disabled = true;
+  try {
+    const saved = await api(`/projects/${p.id}/saved`, "PATCH", {
+      saved: !p.is_saved,
+    });
+    projects = projects.map((p) => (p.id === saved.id ? saved : p));
+    projectCache[module] = projects;
+    render();
+  } catch (error) {
+    toast(error.message, true);
+    button.disabled = false;
+  }
+};
+
 async function showSettings() {
   await loadSettings();
   const providerFields = `<label class="field">模型服务<select id="provider"><option value="deepseek" ${settings.provider === "deepseek" ? "selected" : ""}>DeepSeek 官方</option><option value="soclaas" ${settings.provider === "soclaas" ? "selected" : ""}>NUS SoCLaaS 学校网关</option></select></label><p class="hint">SoCLaaS 可直接读取本机 SOCLAAS_API_KEY，无需复制密钥。切换服务后自动读取该密钥可用的聊天模型。</p>`;
   modal(
-    "工作台设置",
+    "模型与自动更新设置",
     `<p class="hint">密钥仅保存在本机数据库，读取接口不返回密钥。留空保持现有密钥；勾选清除后移除本机保存值。环境变量另行管理。</p><label class="field">DeepSeek API Key ${settings.deepseek_configured ? "（已配置）" : ""}<input id="deepseek-key" type="password" autocomplete="new-password" placeholder="sk-…"></label><label class="hint"><input type="checkbox" id="clear-deepseek"> 清除已保存的 DeepSeek 密钥</label><label class="field">模型名称<input id="model" value="${esc(settings.model)}"></label><label class="field">GitHub Token ${settings.github_configured ? "（已配置）" : ""}<input id="github-key" type="password" autocomplete="new-password" placeholder="可选，提高仓库抓取额度"></label><label class="hint"><input type="checkbox" id="clear-github"> 清除已保存的 GitHub Token</label><label class="field">流水线检索公式（每行一条，留空使用默认检索词）<textarea id="queries">${esc(settings.pipeline_queries.join("\n"))}</textarea></label><div class="inline"><label class="field">流水线四项权重，逗号分隔<input id="wp" value="${settings.weights_pipeline.join(",")}"></label><label class="field">黑马四项权重，逗号分隔<input id="wt" value="${settings.weights_trending.join(",")}"></label></div><p class="hint">流水线：闭环 / 部署 / 变现 / 视频；黑马：痛点 / 平替 / 画面 / 视频。各组总和为一百。</p><div class="inline"><label class="field">每次最多新增项目<input id="scan-limit" type="number" min="1" max="30" value="${settings.scan_limit}"></label><label class="field">每日扫描时间（北京时间，小时）<input id="schedule-hour" type="number" min="0" max="23" value="${settings.schedule_hour}"></label></div><label class="hint"><input id="schedule-enabled" type="checkbox" ${settings.schedule_enabled ? "checked" : ""}> 启用每日扫描（需要本机服务持续运行）</label><div class="form-actions"><button class="primary" id="save-settings">保存设置</button></div>`,
   );
   $("#modal-content").insertAdjacentHTML("afterbegin", providerFields);
@@ -343,12 +460,6 @@ async function showSettings() {
   updateProvider();
   $("#schedule-enabled").nextSibling.textContent =
     " 启用网页后台每日更新（关闭网页后仍运行，需要后台服务保持运行）";
-  $("#schedule-enabled")
-    .closest("label")
-    .insertAdjacentHTML(
-      "afterend",
-      `<p class="hint">每天自动扫描流水线和热门黑马两个模块；候选历史去重，已审阅项目不会被覆盖。结果保存在本机看板与扫描记录中。</p><label class="hint"><input id="auto-script" type="checkbox" ${settings.auto_script ? "checked" : ""}> 扫描后自动为高分新候选生成剧本</label><label class="field">自动编剧最低分<input id="score-threshold" type="number" min="0" max="100" value="${settings.score_threshold}"></label>`,
-    );
   bind("#save-settings", async () => {
     if (modelsLoading) throw Error("模型列表正在读取，请稍候再保存。");
     if (!modelSelect.value || modelSelect.selectedOptions[0]?.disabled)
@@ -365,8 +476,8 @@ async function showSettings() {
       scan_limit: Number($("#scan-limit").value),
       schedule_hour: Number($("#schedule-hour").value),
       schedule_enabled: $("#schedule-enabled").checked,
-      auto_script: $("#auto-script").checked,
-      score_threshold: Number($("#score-threshold").value),
+      auto_script: false,
+      score_threshold: settings.score_threshold || 80,
     };
     if ($("#deepseek-key").value || $("#clear-deepseek").checked)
       body[body.provider === "soclaas" ? "soclaas_key" : "deepseek_key"] = $(
@@ -387,172 +498,26 @@ async function showSettings() {
 bind("#settings", showSettings);
 bind("#schedule-open", showSettings);
 bind("#configure", showSettings);
-function edit(p) {
-  modal(
-    "分镜双轨编辑 · " + p.full_name,
-    `<div class="exploration">${["pain", "analogy", "conclusion"].map((k, i) => `<label class="field">${["现实痛点", "生活类比", "反常识结论"][i]}<textarea class="explore-input" data-key="${k}">${esc(p.exploration_json[k] || "")}</textarea></label>`).join("")}</div>${p.qa_warnings_json.length ? `<p class="warning">${p.qa_warnings_json.map(esc).join("<br>")}</p>` : '<p class="hint">✓ 当前质检通过。修改台词后会重新质检。</p>'}<div class="scene-list">${p.script_json.map((s, i) => `<section class="scene" data-index="${i}"><h4>SCENE ${String(i + 1).padStart(2, "0")} · 第${s.act}幕</h4><div class="inline"><label class="field">幕次<select class="act">${[1, 2, 3, 4].map((a) => `<option ${a === s.act ? "selected" : ""}>${a}</option>`).join("")}</select></label><label class="field">参考时长（秒）<input class="duration" type="number" min="0.1" value="${Number(s.duration_seconds) || 5}" step="0.1"></label></div><label class="field">口播净化轨 <span class="count"></span><textarea class="voice">${esc(s.voiceover_clean)}</textarea></label><label class="field">画面字幕轨<textarea class="subtitle">${esc(s.subtitle_text)}</textarea></label><label class="field">视觉分镜指令<textarea class="visual">${esc(s.visual_cue)}</textarea></label></section>`).join("")}</div>${p.titles_json.map((t, i) => `<label class="field">备选标题 ${i + 1}<input class="title-input" value="${esc(t)}"></label>`).join("")}<p class="hint">参考时长只供分镜规划；上传整轨后，交接包会按分镜字数估算逐句时间，实际剪辑仍需对齐。</p><div class="form-actions"><a href="/api/projects/${p.id}/voiceover">下载纯口播稿 ↓</a><button id="save-script" class="primary">保存并重新质检</button></div>`,
-  );
-  const live = () =>
-    document.querySelectorAll(".scene").forEach((el) => {
-      const v = el.querySelector(".voice"),
-        n = (v.value.match(/[\u4e00-\u9fff]/g) || []).length,
-        bad = /[\dA-Za-z%％=+*/<>]/.test(v.value) || n < 12 || n > 20;
-      v.classList.toggle("invalid", bad);
-      el.querySelector(".count").textContent =
-        n + " 字" + (bad ? " · 请调整" : "");
-    });
-  document.querySelectorAll(".voice").forEach((el) => (el.oninput = live));
-  live();
-  bind("#save-script", async () => {
-    const scenes = [...document.querySelectorAll(".scene")].map((el) => ({
-      act: Number(el.querySelector(".act").value),
-      voiceover_clean: el.querySelector(".voice").value,
-      subtitle_text: el.querySelector(".subtitle").value,
-      visual_cue: el.querySelector(".visual").value,
-      duration_seconds: Number(el.querySelector(".duration").value),
-    }));
-    const exploration = Object.fromEntries(
-      [...document.querySelectorAll(".explore-input")].map((el) => [
-        el.dataset.key,
-        el.value,
-      ]),
-    );
-    const titles = [...document.querySelectorAll(".title-input")].map(
-      (el) => el.value,
-    );
-    const saved = await api(`/projects/${p.id}/script`, "PUT", {
-      scenes,
-      exploration,
-      titles,
-    });
-    toast(
-      saved.qa_warnings_json.length
-        ? "已保存，仍有质检问题需要修改"
-        : "保存成功，质检通过",
-    );
-    edit(saved);
-    await refresh();
-  });
-}
-function upload(p) {
-  modal(
-    "上传配音 · " + p.full_name,
-    `<p class="hint">支持整轨或逐镜配音，上传后自动读取时长。修改剧本需重新配音；支持 MP3、WAV、M4A、OGG、FLAC，最大一百兆。</p><p><a href="/api/projects/${p.id}/voiceover">先下载纯口播稿 ↓</a></p><label class="field">音轨对应<select id="audio-scene"><option value="">整轨配音</option>${p.script_json.map((s, i) => `<option value="${i}">第 ${i + 1} 镜</option>`).join("")}</select></label><div class="drop" id="drop">将配音文件拖到这里，或点击选择<input id="audio-file" type="file" accept="audio/*"></div><div class="form-actions"><button class="primary" id="upload-audio">上传并推进状态</button></div>`,
-  );
-  let chosen;
-  const drop = $("#drop");
-  drop.ondragover = (e) => {
-    e.preventDefault();
-    drop.classList.add("over");
-  };
-  drop.ondragleave = () => drop.classList.remove("over");
-  drop.ondrop = (e) => {
-    e.preventDefault();
-    drop.classList.remove("over");
-    chosen = e.dataTransfer.files[0];
-    toast("已选择：" + chosen.name);
-  };
-  bind("#upload-audio", async () => {
-    const file = chosen || $("#audio-file").files[0];
-    if (!file) throw Error("请选择音频文件");
-    const f = new FormData();
-    f.append("file", file);
-    if ($("#audio-scene").value !== "")
-      f.append("scene_index", $("#audio-scene").value);
-    const saved = await api(`/projects/${p.id}/audio`, "POST", f);
-    $("#modal").close();
-    toast(
-      saved.status === "audio_ready"
-        ? "配音已就绪"
-        : `已保存 ${saved.audio_json.length} 段配音，请继续补齐其余分镜`,
-    );
-    await refresh();
-  });
-}
-$("#board").onclick = async (e) => {
-  const b = e.target.closest("[data-action]");
-  if (!b) return;
-  const p = projects.find((p) => p.id === Number(b.dataset.id)),
-    action = b.dataset.action;
-  b.disabled = true;
-  try {
-    if (action === "edit") edit(p);
-    if (action === "upload") upload(p);
-    if (action === "score" || action === "script") {
-      toast(
-        action === "script"
-          ? "正在探索并创作剧本，请稍候…"
-          : "正在智能评分，请稍候…",
-      );
-      await api(`/projects/${p.id}/${action}`, "POST");
-      toast("已完成");
-      await refresh();
-    }
-    if (action === "package") {
-      toast("正在下载真实素材并打包…");
-      const d = await api(`/projects/${p.id}/package`, "POST");
-      modal(
-        "制片包已就绪",
-        `<p>已生成标准制片包，等待下游渲染器接入。</p><p class="hint">目录：${esc(d.directory)}</p>${d.asset_failures.length ? `<p class="warning">${d.asset_failures.length} 个素材下载失败，源链接已写入 package.json，交付前请补齐。</p>` : ""}<a href="${d.download}">下载 ZIP 制片包 ↓</a>`,
-      );
-      await refresh();
-    }
-    if (["reject", "restore", "back"].includes(action)) {
-      await api(`/projects/${p.id}/status`, "PATCH", {
-        status:
-          action === "reject"
-            ? "rejected"
-            : action === "restore"
-              ? "candidate"
-              : "scripted",
-      });
-      await refresh();
-    }
-    if (action === "publish") {
-      modal(
-        "记录发布与复盘",
-        `<label class="field">已发布视频链接<input id="published-url" placeholder="https://…"></label><label class="field">复盘记录（播放量、互动、后续改进）<textarea id="review-notes"></textarea></label><div class="form-actions"><button class="primary" id="save-publish">标记已发布</button></div>`,
-      );
-      bind("#save-publish", async () => {
-        await api(`/projects/${p.id}/status`, "PATCH", {
-          status: "published",
-          published_url: $("#published-url").value,
-          review_notes: $("#review-notes").value,
-        });
-        $("#modal").close();
-        await refresh();
-        toast("发布记录已保存");
-      });
-    }
-    if (action === "detail") {
-      modal(
-        p.full_name,
-        `<p><a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">访问项目来源 ↗</a> <span class="tag">${esc(p.source_channel)}</span></p><p>${esc(p.hook)}</p><p class="hint">变现 / 提效：${esc(p.monetization || "待评估")}</p><p class="warning">${esc(p.cons_warning)}</p><h4>四维评分</h4><pre class="hint">${esc(JSON.stringify(p.score_breakdown, null, 2))}</pre><h4>视频热度证据</h4><p class="hint">${esc(p.video_heat_json.search_status === "ok" ? "已尝试公开平台搜索；结果仅作选题线索。" : "数据未知或平台限制，不能据此判断没有相关视频。")}</p>${(p.video_heat_json.videos || []).map((v) => `<p class="hint"><a href="${esc(safeUrl(v.url))}" target="_blank" rel="noopener">${esc(v.title || v.url)}</a> · ${v.views} 播放</p>`).join("")}<p class="hint">${esc((p.video_heat_json.errors || []).join("；"))}</p><h4>来源摘要</h4><pre class="hint" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(p.readme_excerpt || "")}</pre>${p.review_notes ? `<h4>发布复盘</h4><p>${esc(p.review_notes)}</p>` : ""}`,
-      );
-    }
-  } catch (error) {
-    toast(error.message, true);
-  } finally {
-    b.disabled = false;
-  }
-};
-await Promise.all([refresh(), loadSettings(), jobs()]).catch((e) =>
-  toast(e.message, true),
+
+updateModule();
+await Promise.all([refresh(), loadSettings(), jobs(), loadCounts()]).catch(
+  (error) => toast(error.message, true),
 );
+let polling = false;
 setInterval(async () => {
+  if (polling || document.hidden) return;
+  polling = true;
   try {
-    const had = jobList.some((j) => j.state === "running");
-    await jobs();
-    const active = jobList.some((j) => j.state === "running");
-    if (
-      (had || active) &&
-      !$("#modal").open &&
-      ![...document.querySelectorAll("audio")].some((a) => !a.paused)
-    )
-      await refresh();
-    if (had && !jobList.some((j) => j.state === "running")) {
+    const wasRunning = jobList.some((j) => j.state === "running"),
+      running = await jobs();
+    if ((wasRunning || running) && !$("#modal").open) await refresh();
+    if (wasRunning && !running) {
+      await loadCounts();
       await loadSettings();
-      toast("更新已完成，可查看待审看板与扫描记录");
+      toast("项目列表已更新");
     }
-  } catch {}
+  } catch {
+  } finally {
+    polling = false;
+  }
 }, 5000);

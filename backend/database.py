@@ -36,6 +36,9 @@ def init():
         CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, module TEXT, state TEXT, report TEXT,
           created_at TEXT, updated_at TEXT);
         ''')
+        columns={row['name'] for row in c.execute('PRAGMA table_info(projects)')}
+        for name,definition in (('homepage',"TEXT DEFAULT ''"),('is_saved','INTEGER DEFAULT 0')):
+            if name not in columns: c.execute(f'ALTER TABLE projects ADD COLUMN {name} {definition}')
 
 def decode(row):
     if row is None:
@@ -43,6 +46,9 @@ def decode(row):
     d = dict(row)
     for key, default in {**JSON_FIELDS, 'audio_json': []}.items():
         d[key] = json.loads(d.get(key) or json.dumps(default))
+    from .access import project_links
+    d['access_links']=project_links(d.get('readme_excerpt') or '',d.get('url') or '',d.get('homepage') or '')
+    d['is_saved']=bool(d.get('is_saved'))
     return d
 
 def get(pid):
