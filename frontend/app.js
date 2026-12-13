@@ -8,7 +8,7 @@ const esc = (s) =>
       ],
   );
 let module = localStorage.getItem("flowradar.module") || "pipeline";
-if (!["pipeline", "trending"].includes(module)) module = "pipeline";
+if (!["pipeline", "trending", "tools"].includes(module)) module = "pipeline";
 let projects = [],
   settings = {},
   jobList = [],
@@ -107,6 +107,7 @@ function entryLink(p) {
   const links = linksFor(p);
   return (
     links.find((x) => x.kind === "deploy") ||
+    links.find((x) => x.kind === "deploy_docs") ||
     links.find((x) => x.kind === "demo") ||
     links.find((x) => x.kind === "homepage") ||
     links.find((x) => x.kind === "docs")
@@ -118,10 +119,11 @@ function anchor(url, label, classes = "") {
 function deployTags(p) {
   const raw = p.deploy_level || "",
     readme = p.readme_excerpt || "";
-  const tags = [];
+  const tags = module === "tools" ? ["平台 / 通用工具"] : [];
   if (/docker/i.test(raw) || /docker (compose|run)/i.test(readme))
     tags.push("Docker 部署");
-  if (/n8n/i.test(p.full_name + " " + raw)) tags.push("n8n 工作流");
+  if (module !== "tools" && /n8n/i.test(p.full_name + " " + raw))
+    tags.push("n8n 工作流");
   if (/dify/i.test(p.full_name + " " + raw)) tags.push("Dify");
   if (/webui|web ui|可视化/i.test(raw + " " + p.hook)) tags.push("可视化界面");
   if (/api|接口/i.test(p.hook)) tags.push("API 接入");
@@ -142,7 +144,11 @@ function pipelineCard(p) {
   const title = repo ? anchor(repo.url, projectName(p)) : esc(projectName(p));
   const caution =
     p.cons_warning || "运行前请核对项目文档、所需密钥与运行环境。";
-  return `<article class="project-card"><div class="project-heading">${logo(p)}<div class="project-identity"><h2>${title}</h2><div class="owner">${esc(p.full_name.split("/")[0])} / ${esc(projectName(p))}</div></div><div class="score">${score(p)}<small>综合评分</small></div></div><p class="description" title="${esc(p.hook)}">${esc(p.hook || "项目说明待补充，可先查看仓库文档。")}</p><div class="tags">${p.score >= 80 ? '<span class="tag green">值得一试</span>' : ""}${deployTags(
+  const w = p.workflow_json || {};
+  const flow = w.eligible
+    ? `<div class="workflow-summary"><p><b>输入</b><span title="${esc(w.input)}">${esc(w.summary_input || w.input)}</span></p><p><b>处理</b><span title="${esc((w.steps || []).join(" → "))}">${(w.summary_steps || w.steps || []).map(esc).join(" → ")}</span></p><p><b>产出</b><span title="${esc(w.output)}">${esc(w.summary_output || w.output)}</span></p></div>`
+    : "";
+  return `<article class="project-card"><div class="project-heading">${logo(p)}<div class="project-identity"><h2>${title}</h2><div class="owner">${esc(p.full_name.split("/")[0])} / ${esc(projectName(p))}</div></div><div class="score">${score(p)}<small>综合评分</small></div></div><p class="description" title="${esc(p.hook)}">${esc(p.hook || "项目说明待补充，可先查看仓库文档。")}</p>${flow}<div class="tags">${p.score >= 80 ? '<span class="tag green">值得一试</span>' : ""}${deployTags(
     p,
   )
     .map((t) => `<span class="tag">${esc(t)}</span>`)
@@ -180,40 +186,59 @@ function render() {
   $("#stat-total").textContent = projects.length;
   $("#stat-high").textContent = projects.filter((p) => p.score >= 80).length;
   $("#stat-links").textContent = projects.filter((p) =>
-    linksFor(p).some((x) => ["deploy", "demo", "homepage"].includes(x.kind)),
+    linksFor(p).some((x) =>
+      ["deploy", "deploy_docs", "demo", "homepage"].includes(x.kind),
+    ),
   ).length;
   $("#tab-total").textContent = projects.length;
   $("#tab-saved").textContent = projects.filter((p) => p.is_saved).length;
   $("#results-summary").textContent =
     `${filter === "saved" ? "我的收藏" : filter === "high" ? "综合评分 ≥ 80" : "全部项目"} · ${items.length} 个结果`;
-  $("#board").className = module === "pipeline" ? "project-grid" : "trend-list";
+  $("#board").className = module !== "trending" ? "project-grid" : "trend-list";
   if (!items.length) {
     $("#board").innerHTML =
       `<div class="empty"><b>${filter === "saved" ? "☆" : "⌕"}</b>${filter === "saved" ? "还没有收藏项目" : query ? "没有找到匹配的项目" : "暂时没有符合条件的项目"}<p>${filter === "saved" ? "点击项目旁的星标，下次更容易找到。" : "试试调整筛选条件，或发现一批新项目。"}</p></div>`;
     return;
   }
   $("#board").innerHTML =
-    module === "pipeline"
+    module !== "trending"
       ? items.map(pipelineCard).join("")
       : `<div class="trend-head"><span>#</span><span>项目 / 它能做什么</span><span class="trend-stars">社区关注</span><span class="trend-velocity">平均增长</span><span>评分</span><span style="text-align:right">项目入口</span></div>${items.map(trendRow).join("")}`;
 }
 function updateModule() {
-  const pipeline = module === "pipeline";
-  $("#nav-pipeline").classList.toggle("active", pipeline);
-  $("#nav-trending").classList.toggle("active", !pipeline);
-  $("#breadcrumb").textContent = pipeline ? "可落地流水线" : "热门黑马";
-  $("#eyebrow").textContent = pipeline
-    ? "AUTOMATION, READY TO RUN"
-    : "SMALL PROJECTS. BIG POTENTIAL.";
-  $("#heading").innerHTML = pipeline
-    ? "发现能直接跑起来的<span>流水线。</span>"
-    : "下一个好工具，<span>先发现。</span>";
-  $("#subheading").textContent = pipeline
-    ? "少看概念，多看落地。找到值得用的自动化项目，从这里直接开始。"
-    : "从开源社区的新变化中，挑选值得关注和实际体验的项目。";
-  $("#view-description").textContent = pipeline
-    ? "自动化方案 · 仓库与部署入口一步可达"
-    : "新锐开源项目 · 按关注度与实用价值发现";
+  const info = {
+    pipeline: {
+      name: "可落地流水线",
+      eyebrow: "COMPLETE WORKFLOWS, READY TO RUN",
+      heading: "输入到产出，<span>一条完整流水线。</span>",
+      description: "只收录已有完整业务闭环、运行文件和部署说明的自动化方案。",
+      hint: "已核对运行文件与部署说明 · 尚未在本机执行",
+    },
+    trending: {
+      name: "热门黑马",
+      eyebrow: "SMALL PROJECTS. BIG POTENTIAL.",
+      heading: "下一个好工具，<span>先发现。</span>",
+      description: "从开源社区的新变化中，挑选值得关注和实际体验的项目。",
+      hint: "新锐开源项目 · 按关注度与实用价值发现",
+    },
+    tools: {
+      name: "重要工具",
+      eyebrow: "YOUR TOOLBOX, FOR LATER",
+      heading: "重要的工具，<span>先收在这里。</span>",
+      description:
+        "通用平台、框架和组件单独保存，有时间再研究，不混进完整工作流。",
+      hint: "平台与通用工具 · 保留仓库与部署入口",
+    },
+  }[module];
+  for (const name of ["pipeline", "trending", "tools"])
+    $("#nav-" + name).classList.toggle("active", module === name);
+  $("#breadcrumb").textContent = info.name;
+  $("#eyebrow").textContent = info.eyebrow;
+  $("#heading").innerHTML = info.heading;
+  $("#subheading").textContent = info.description;
+  $("#view-description").textContent = info.hint;
+  $("#scan").hidden = module === "tools";
+  $("#manual").textContent = module === "tools" ? "＋ 添加工具" : "＋ 添加项目";
 }
 async function refresh() {
   const version = ++refreshVersion,
@@ -226,10 +251,15 @@ async function refresh() {
   render();
 }
 async function loadCounts() {
-  const other = module === "pipeline" ? "trending" : "pipeline";
-  const list = await api("/projects?module=" + other);
-  projectCache[other] = list;
-  $("#count-" + other).textContent = list.length;
+  await Promise.all(
+    ["pipeline", "trending", "tools"]
+      .filter((name) => name !== module)
+      .map(async (name) => {
+        const list = await api("/projects?module=" + name);
+        projectCache[name] = list;
+        $("#count-" + name).textContent = list.length;
+      }),
+  );
 }
 async function loadSettings() {
   settings = await api("/settings");
@@ -253,7 +283,7 @@ function jobReport(j) {
       ...(r.errors || []),
       ...(j.module === "daily" ? scans.flatMap(([, s]) => s.errors || []) : []),
     ];
-  return `${scans.map(([m, s]) => `<p class="hint">${m === "pipeline" ? "流水线" : "热门黑马"}：新增 ${s.added || 0} 个，跳过 ${s.skipped || 0} 个</p>`).join("")}${errors.map((e) => `<p class="warning">${esc(typeof e === "string" ? e : e.message || "更新未完成，请稍后重试")}</p>`).join("")}`;
+  return `${scans.map(([m, s]) => `<p class="hint">${m === "pipeline" ? "流水线" : "热门黑马"}：新增 ${s.added || 0} 个，跳过 ${s.skipped || 0} 个${s.tools_added ? `，转存重要工具 ${s.tools_added} 个` : ""}</p>`).join("")}${errors.map((e) => `<p class="warning">${esc(typeof e === "string" ? e : e.message || "更新未完成，请稍后重试")}</p>`).join("")}`;
 }
 function displayJobs() {
   modal(
@@ -296,6 +326,7 @@ async function switchModule(next) {
 }
 bind("#nav-pipeline", () => switchModule("pipeline"));
 bind("#nav-trending", () => switchModule("trending"));
+bind("#nav-tools", () => switchModule("tools"));
 bind("#refresh", async () => {
   await refresh();
   await jobs();
@@ -328,13 +359,18 @@ bind("#manual", async () => {
     '<p class="hint">粘贴 GitHub 仓库首页或项目链接，也可以补充技术方案。系统会读取说明并评估。</p><label class="field">项目链接 / 方案说明<textarea id="manual-text" rows="5" placeholder="https://github.com/owner/repository"></textarea></label><div class="form-actions"><button id="submit-manual" class="primary">添加到当前模块</button></div>',
   );
   bind("#submit-manual", async () => {
-    await api("/projects/manual", "POST", {
+    const added = await api("/projects/manual", "POST", {
       module,
       text: $("#manual-text").value,
     });
     $("#modal").close();
     await refresh();
-    toast("项目已添加");
+    await loadCounts();
+    toast(
+      added.module === "tools" && module !== "tools"
+        ? "这是平台或通用组件，已保存到重要工具。"
+        : "项目已添加",
+    );
   });
 });
 $("#board").onclick = async (event) => {
@@ -360,7 +396,7 @@ async function showSettings() {
   const providerFields = `<label class="field">模型服务<select id="provider"><option value="deepseek" ${settings.provider === "deepseek" ? "selected" : ""}>DeepSeek 官方</option><option value="soclaas" ${settings.provider === "soclaas" ? "selected" : ""}>NUS SoCLaaS 学校网关</option></select></label><p class="hint">SoCLaaS 可直接读取本机 SOCLAAS_API_KEY，无需复制密钥。切换服务后自动读取该密钥可用的聊天模型。</p>`;
   modal(
     "模型与自动更新设置",
-    `<p class="hint">密钥仅保存在本机数据库，读取接口不返回密钥。留空保持现有密钥；勾选清除后移除本机保存值。环境变量另行管理。</p><label class="field">DeepSeek API Key ${settings.deepseek_configured ? "（已配置）" : ""}<input id="deepseek-key" type="password" autocomplete="new-password" placeholder="sk-…"></label><label class="hint"><input type="checkbox" id="clear-deepseek"> 清除已保存的 DeepSeek 密钥</label><label class="field">模型名称<input id="model" value="${esc(settings.model)}"></label><label class="field">GitHub Token ${settings.github_configured ? "（已配置）" : ""}<input id="github-key" type="password" autocomplete="new-password" placeholder="可选，提高仓库抓取额度"></label><label class="hint"><input type="checkbox" id="clear-github"> 清除已保存的 GitHub Token</label><label class="field">流水线检索公式（每行一条，留空使用默认检索词）<textarea id="queries">${esc(settings.pipeline_queries.join("\n"))}</textarea></label><div class="inline"><label class="field">流水线四项权重，逗号分隔<input id="wp" value="${settings.weights_pipeline.join(",")}"></label><label class="field">黑马四项权重，逗号分隔<input id="wt" value="${settings.weights_trending.join(",")}"></label></div><p class="hint">流水线：闭环 / 部署 / 变现 / 视频；黑马：痛点 / 平替 / 画面 / 视频。各组总和为一百。</p><div class="inline"><label class="field">每次最多新增项目<input id="scan-limit" type="number" min="1" max="30" value="${settings.scan_limit}"></label><label class="field">每日扫描时间（北京时间，小时）<input id="schedule-hour" type="number" min="0" max="23" value="${settings.schedule_hour}"></label></div><label class="hint"><input id="schedule-enabled" type="checkbox" ${settings.schedule_enabled ? "checked" : ""}> 启用每日扫描（需要本机服务持续运行）</label><div class="form-actions"><button class="primary" id="save-settings">保存设置</button></div>`,
+    `<p class="hint">密钥仅保存在本机数据库，读取接口不返回密钥。留空保持现有密钥；勾选清除后移除本机保存值。环境变量另行管理。</p><label class="field">DeepSeek API Key ${settings.deepseek_configured ? "（已配置）" : ""}<input id="deepseek-key" type="password" autocomplete="new-password" placeholder="sk-…"></label><label class="hint"><input type="checkbox" id="clear-deepseek"> 清除已保存的 DeepSeek 密钥</label><label class="field">模型名称<input id="model" value="${esc(settings.model)}"></label><label class="field">GitHub Token ${settings.github_configured ? "（已配置）" : ""}<input id="github-key" type="password" autocomplete="new-password" placeholder="可选，提高仓库抓取额度"></label><label class="hint"><input type="checkbox" id="clear-github"> 清除已保存的 GitHub Token</label><label class="field">流水线检索公式（每行一条，留空使用默认检索词）<textarea id="queries">${esc(settings.pipeline_queries.join("\n"))}</textarea></label><div class="inline"><label class="field">流水线四项权重，逗号分隔<input id="wp" value="${settings.weights_pipeline.join(",")}"></label><label class="field">黑马四项权重，逗号分隔<input id="wt" value="${settings.weights_trending.join(",")}"></label></div><p class="hint">流水线：闭环 / 部署可复现 / 自动化 / 文档维护；黑马：痛点 / 平替 / 画面 / 视频。各组总和为一百。</p><div class="inline"><label class="field">每次最多新增项目<input id="scan-limit" type="number" min="1" max="30" value="${settings.scan_limit}"></label><label class="field">每日扫描时间（北京时间，小时）<input id="schedule-hour" type="number" min="0" max="23" value="${settings.schedule_hour}"></label></div><label class="hint"><input id="schedule-enabled" type="checkbox" ${settings.schedule_enabled ? "checked" : ""}> 启用每日扫描（需要本机服务持续运行）</label><div class="form-actions"><button class="primary" id="save-settings">保存设置</button></div>`,
   );
   $("#modal-content").insertAdjacentHTML("afterbegin", providerFields);
   $("#model").outerHTML =

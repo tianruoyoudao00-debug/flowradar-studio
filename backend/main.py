@@ -17,7 +17,7 @@ from . import database as db
 from . import ai_engine, scanner, exporter
 
 load_dotenv(db.ROOT/'.env')
-Module=Literal['pipeline','trending']
+Module=Literal['pipeline','trending','tools']
 Status=Literal['candidate','scripted','audio_ready','ready_for_render','published','rejected']
 tasks=set()
 scheduler=AsyncIOScheduler(timezone='Asia/Shanghai')
@@ -156,8 +156,11 @@ def health(): return {'ok':True,'name':'FlowRadar Studio'}
 
 @app.get('/api/projects')
 def projects(module:Module='pipeline',include_rejected:bool=False):
+    filters='' if include_rejected else "AND status!='rejected' "
+    if module=='pipeline' and not include_rejected:
+        filters+="AND json_extract(workflow_json, '$.eligible')=1 "
     with db.connect() as c:
-        rows=c.execute('SELECT * FROM projects WHERE module=? '+('' if include_rejected else "AND status!='rejected' ")+'ORDER BY score DESC,star_velocity DESC,id DESC',(module,)).fetchall()
+        rows=c.execute('SELECT * FROM projects WHERE module=? '+filters+'ORDER BY score DESC,star_velocity DESC,id DESC',(module,)).fetchall()
     return [db.decode(r) for r in rows]
 
 @app.get('/api/projects/{pid}')
@@ -172,7 +175,7 @@ def save_project(pid:int,body:SavedProject):
     return db.update(pid,is_saved=int(body.saved))
 
 @app.post('/api/scan/{module}',status_code=202)
-async def scan(module:Module): return await start_scan(module)
+async def scan(module:Literal['pipeline','trending']): return await start_scan(module)
 
 @app.post('/api/scan-all',status_code=202)
 async def scan_all():
@@ -200,6 +203,7 @@ async def manual(body:Manual):
         if not p: raise HTTPException(409,'该仓库已收录（包含已淘汰历史）')
         return p
     if body.text.startswith('https://github.com'): raise ValueError('请填写 GitHub 仓库首页地址')
+    if body.module=='pipeline': raise ValueError('流水线请提供包含完整运行说明与代码的 GitHub 仓库地址；通用工具可加入重要工具模块。')
     text=body.text.strip(); url=''
     if text.startswith(('https://','http://')) and '\n' not in text:
         content,ctype=await scanner.fetch_public(text,limit=2*1024*1024)

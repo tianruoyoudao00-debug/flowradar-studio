@@ -1155,3 +1155,28 @@ input[type="checkbox"] {
     padding: 18px;
   }
 }
+
+.workflow-summary {
+  background: #f5f8f5;
+  border: 1px solid #e6eee7;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 0 0 15px;
+  font-size: 11px;
+  color: #627767;
+}
+.workflow-summary p {
+  display: flex;
+  gap: 12px;
+  margin: 5px 0;
+  line-height: 1.8;
+}
+.workflow-summary b {
+  flex: none;
+  font-size: 10px;
+  color: #2d7655;
+  font-weight: 500;
+}
+.workflow-summary span {
+  overflow-wrap: anywhere;
+}

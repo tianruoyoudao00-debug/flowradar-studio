@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE = Path(os.environ.get('FLOWRADAR_WORKSPACE', ROOT / 'workspace'))
-JSON_FIELDS = {'score_breakdown': {}, 'video_heat_json': {}, 'media_urls_json': [], 'exploration_json': {}, 'script_json': [], 'titles_json': [], 'qa_warnings_json': []}
+JSON_FIELDS = {'score_breakdown': {}, 'video_heat_json': {}, 'media_urls_json': [], 'exploration_json': {}, 'script_json': [], 'titles_json': [], 'qa_warnings_json': [], 'workflow_json': {}}
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -37,7 +37,7 @@ def init():
           created_at TEXT, updated_at TEXT);
         ''')
         columns={row['name'] for row in c.execute('PRAGMA table_info(projects)')}
-        for name,definition in (('homepage',"TEXT DEFAULT ''"),('is_saved','INTEGER DEFAULT 0')):
+        for name,definition in (('homepage',"TEXT DEFAULT ''"),('is_saved','INTEGER DEFAULT 0'),('workflow_json',"TEXT DEFAULT '{}'")):
             if name not in columns: c.execute(f'ALTER TABLE projects ADD COLUMN {name} {definition}')
 
 def decode(row):
@@ -48,6 +48,12 @@ def decode(row):
         d[key] = json.loads(d.get(key) or json.dumps(default))
     from .access import project_links
     d['access_links']=project_links(d.get('readme_excerpt') or '',d.get('url') or '',d.get('homepage') or '')
+    from .access import safe_link
+    workflow=d.get('workflow_json',{})
+    for field,label,kind in (('deployment_url','部署说明','deploy_docs'),('run_entry_url','运行入口文件','run_file')):
+        link=safe_link(workflow.get(field,''))
+        if link and not any(x['url']==link for x in d['access_links']):
+            d['access_links'].insert(1,{'label':label,'url':link,'kind':kind})
     d['is_saved']=bool(d.get('is_saved'))
     return d
 

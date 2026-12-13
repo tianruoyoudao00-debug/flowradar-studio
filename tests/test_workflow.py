@@ -13,7 +13,7 @@ def client(tmp_path,monkeypatch):
     with TestClient(app) as c: yield c
 
 def make_project():
-    return db.insert({'module':'pipeline','full_name':'test/workflow','source_type':'manual_url','url':'https://github.com/test/workflow','readme_excerpt':'说明'*400})
+    return db.insert({'module':'pipeline','full_name':'test/workflow','source_type':'manual_url','url':'https://github.com/test/workflow','readme_excerpt':'说明'*400,'workflow_json':{'eligible':True}})
 
 def script():
     lines=['开源工具也能帮你省下重复劳动','传统流程总让你困在无尽的复制','每次手动搬运都在浪费宝贵时间','把工作流程想成厨房里的传送带','每个步骤都有自己负责的小任务','前面完成后就会把结果交给后面','遇到异常还要留下人工检查入口','先从重复的小事开始验证实际价值']
@@ -339,3 +339,66 @@ def test_daily_discovery_does_not_generate_scripts_by_default(client,monkeypatch
     client.post('/api/scan-all'); result=wait_daily(client)
     assert result['report']['scripts']==[] and result['report']['errors']==[]
     assert db.get(p['id'])['status']=='candidate'
+
+@pytest.mark.parametrize('name',['n8n-io/n8n','ToolJet/ToolJet','langgenius/dify'])
+def test_general_platforms_do_not_qualify_as_workflows(name):
+    import asyncio
+    from backend import workflows
+    result=asyncio.run(workflows.assess({'full_name':name},'general automation platform',[]))
+    assert result['eligible'] is False and result['kind']=='platform'
+
+def test_workflow_requires_actual_run_and_deploy_files(client,monkeypatch):
+    import asyncio
+    from backend import workflows
+    async def complete(system,payload):
+        return {'eligible':True,'kind':'workflow','reason':'已有完整链路','input':'RSS订阅','steps':['抓取并筛选文章','合成语音并发布'],'output':'播客RSS','run_entry':'docker-compose.yml','deployment_guide':'README.md'}
+    monkeypatch.setattr(ai_engine,'complete',complete)
+    repo={'full_name':'test/podcast','html_url':'https://github.com/test/podcast','default_branch':'main'}
+    result=asyncio.run(workflows.assess(repo,'evidence',['docker-compose.yml','README.md']))
+    assert result['deployment_url']=='https://github.com/test/podcast/blob/main/README.md'
+    with pytest.raises(ValueError): asyncio.run(workflows.assess(repo,'no runtime file',['README.md']))
+
+def test_platform_repository_routes_into_important_tools(client,monkeypatch):
+    import base64,httpx
+    repo={'full_name':'n8n-io/n8n','html_url':'https://github.com/n8n-io/n8n','default_branch':'main','name':'n8n','stargazers_count':1000,'created_at':'2025-01-01T00:00:00Z','description':'general workflow platform','homepage':'https://n8n.io'}
+    real_client=httpx.AsyncClient
+    def handle(request):
+        if request.url.path.endswith('/readme'): return httpx.Response(200,json={'content':base64.b64encode(b'platform documentation '*40).decode()})
+        assert '/git/trees/' not in request.url.path
+        return httpx.Response(200,json=repo)
+    monkeypatch.setattr(scanner,'client',lambda github=False:real_client(transport=httpx.MockTransport(handle)))
+    async def heat(readme,name): return {'links':[],'max_views':0}
+    monkeypatch.setattr(scanner,'heat',heat)
+    monkeypatch.setattr(ai_engine,'config',lambda:('','model'))
+    response=client.post('/api/projects/manual',json={'module':'pipeline','text':'https://github.com/n8n-io/n8n'})
+    assert response.status_code==201 and response.json()['module']=='tools'
+    assert client.get('/api/projects?module=pipeline').json()==[]
+    assert len(client.get('/api/projects?module=tools').json())==1
+    assert client.post('/api/scan/tools').status_code==422
+
+def test_unverified_pipeline_hidden_and_tools_separate(client):
+    db.insert({'module':'pipeline','full_name':'test/unverified','url':'https://github.com/test/unverified'})
+    db.insert({'module':'tools','full_name':'test/platform','url':'https://github.com/test/platform'})
+    assert client.get('/api/projects?module=pipeline').json()==[]
+    assert len(client.get('/api/projects?module=tools').json())==1
+    assert client.post('/api/projects/manual',json={'module':'pipeline','text':'a vague platform idea'}).status_code==400
+
+def test_workflow_runtime_file_content_verified():
+    import asyncio,base64,httpx
+    from backend import workflows
+    def handle(request):
+        path=request.url.path.rsplit('/',1)[-1]
+        content='services:\n  podcast:\n    image: example/podcast:latest\n' if path=='compose.yml' else '# Install\nClone this repository and run docker compose up -d.\n'
+        return httpx.Response(200,json={'type':'file','content':base64.b64encode(content.encode()).decode(),'sha':'test-sha','size':len(content)})
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            return await workflows.verify_files(client,{'full_name':'test/workflow','default_branch':'main'}, {'run_entry':'compose.yml','deployment_guide':'README.md'})
+    result=asyncio.run(run())
+    assert len(result['evidence_files'])==2 and result['evidence_files'][0]['sha']=='test-sha'
+
+def test_workflow_review_includes_implementation_not_only_entry_names():
+    from backend.workflows import relevant_files
+    files=['README.md','main.py','src/fetch.py','src/llm.py','.env.template','docker-compose.yml','tests/test_fetch.py']
+    selected=relevant_files({'tree':[{'type':'blob','path':p} for p in files]})
+    assert {'src/fetch.py','src/llm.py','.env.template','docker-compose.yml'}<=set(selected)
+    assert 'tests/test_fetch.py' not in selected

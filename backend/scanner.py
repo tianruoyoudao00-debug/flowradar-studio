@@ -8,7 +8,7 @@ from datetime import datetime, timezone, timedelta
 from urllib.parse import urljoin, urlparse
 import httpx
 from . import database as db
-from . import ai_engine
+from . import ai_engine, workflows
 
 def client(github=False):
     headers={'User-Agent':'FlowRadar-Studio/1.0'}
@@ -82,10 +82,23 @@ async def repository(full_name,module,source='manual_url',channel='手动投喂'
     with db.connect() as con:
         if con.execute('SELECT 1 FROM projects WHERE full_name=?',(full_name,)).fetchone(): return None
     if re.search(r'awesome-|roadmap|interview',full_name,re.I): raise ValueError('已过滤纯文档合集')
+    assessment={}
     async with client(True) as c:
         r=await c.get('https://api.github.com/repos/'+full_name); r.raise_for_status(); repo=r.json()
         r=await c.get('https://api.github.com/repos/'+full_name+'/readme'); r.raise_for_status()
         readme=base64.b64decode(r.json()['content']).decode('utf-8',errors='replace')
+        if module=='pipeline':
+            files=[]
+            if full_name.lower() not in workflows.PLATFORMS:
+                r=await c.get('https://api.github.com/repos/'+full_name+'/git/trees/'+repo['default_branch'],params={'recursive':'1'}); r.raise_for_status()
+                files=workflows.relevant_files(r.json())
+            assessment=await workflows.assess(repo,readme,files)
+            if assessment['eligible']:
+                assessment=await workflows.verify_files(c,repo,assessment)
+            if not assessment['eligible']:
+                if assessment.get('kind') in ('platform','framework','component'):
+                    module='tools'
+                else: raise ValueError('不符合完整工作流标准：'+assessment.get('reason','证据不足'))
     if len(readme)<400: raise ValueError('README 少于四百字符，已过滤空壳项目')
     urls=re.findall(r'!\[[^\]]*\]\(([^\s)]+)',readme)+re.findall(r'<img[^>]+src=[\"\']([^\"\']+)',readme,re.I)
     raw='https://raw.githubusercontent.com/'+full_name+'/'+repo['default_branch']+'/'
@@ -94,6 +107,7 @@ async def repository(full_name,module,source='manual_url',channel='手动投喂'
     age=max(1,(datetime.now(timezone.utc)-datetime.fromisoformat(repo['created_at'].replace('Z','+00:00'))).days)
     project=dict(module=module,source_type=source,source_channel=channel,full_name=full_name,url=repo['html_url'],stars=repo['stargazers_count'],star_velocity=round(repo['stargazers_count']/age,2),readme_excerpt=readme[:22000],media_urls_json=list(dict.fromkeys(media))[:12],has_video_platform=int(bool(video['links'])),video_max_views=video['max_views'],video_heat_json=video,hook=repo.get('description') or '待评估',cons_warning='尚未进行智能评估，请核对部署成本与许可。')
     project['homepage']=repo.get('homepage') or ''
+    project['workflow_json']=assessment
     if ai_engine.config()[0]:
         try: project.update(await ai_engine.score(project))
         except Exception: project['cons_warning']='智能评分未完成，可在项目中重试；请核对部署成本与许可。'
@@ -115,22 +129,29 @@ async def scan(module):
             date=(datetime.now(timezone.utc)-timedelta(days=30)).date().isoformat()
             queries=['created:>'+date+' stars:>200 archived:false']
         else:
-            queries=s.get('pipeline_queries') or ['topic:workflow-automation stars:>100 archived:false','topic:video-automation stars:>50 archived:false','n8n workflow stars:>100 archived:false','dify workflow stars:>100 archived:false','mcp automation stars:>100 archived:false','"video pipeline" stars:>50 archived:false','"auto publish" stars:>50 archived:false','"end-to-end" automation stars:>100 archived:false']
+            queries=s.get('pipeline_queries') or workflows.QUERIES
         for q in queries:
             try:
                 r=await c.get('https://api.github.com/search/repositories',params={'q':q,'sort':'stars','per_page':8}); r.raise_for_status()
                 names += [(x['full_name'],'Search: '+q) for x in r.json()['items']]
             except Exception: errors.append('GitHub 搜索失败（可能达到限流）：'+q)
-    added=0; skipped=0; seen=set()
+    added=0; skipped=0; tools_added=0; reviewed=0; seen=set()
     limit=s.get('scan_limit',8)
     for name,channel in names:
         if name in seen: continue
         seen.add(name)
-        if added>=limit: break
+        with db.connect() as con:
+            known=con.execute('SELECT 1 FROM projects WHERE full_name=?',(name,)).fetchone()
+        if known:
+            skipped+=1
+            continue
+        if added>=limit or reviewed>=max(16,limit*3): break
+        reviewed+=1
         try:
             item=await repository(name,module,'auto_radar',channel)
-            if item: added+=1
+            if item and item.get('module',module)==module: added+=1
+            elif item: tools_added+=1
             else: skipped+=1
         except ValueError: skipped+=1
         except Exception: errors.append('仓库读取失败：'+name)
-    return {'added':added,'skipped':skipped,'errors':errors}
+    return {'added':added,'skipped':skipped,'tools_added':tools_added,'reviewed':reviewed,'errors':errors}
