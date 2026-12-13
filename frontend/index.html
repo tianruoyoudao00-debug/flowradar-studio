@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>FlowRadar Studio · 创作控制台</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <aside>
+      <a class="brand" href="/"
+        ><b>◎</b><span>FlowRadar<small>STUDIO / 创作控制台</small></span></a
+      >
+      <div class="nav-label">工作空间</div>
+      <button class="nav active" id="nav-pipeline">
+        ◈ 可落地流水线 <i>主攻</i></button
+      ><button class="nav" id="nav-trending">↗ 热门黑马项目</button>
+      <div class="sidebar-note">
+        <span class="pulse"></span> 本地工作空间<br /><small
+          >数据与制片资产保存在本机<br />人工审阅 · 分阶段协同</small
+        >
+      </div>
+      <button class="nav" id="settings">⚙ 工作台设置</button
+      ><a class="nav" href="/docs" target="_blank">⌘ API 文档 ↗</a>
+    </aside>
+    <main>
+      <header>
+        <span
+          >工作空间 <em>/</em>
+          <strong id="breadcrumb">可落地流水线</strong></span
+        ><span class="local">● LOCAL STUDIO</span>
+      </header>
+      <section class="hero">
+        <div>
+          <div class="eyebrow">DISCOVER. EXPLORE. CREATE.</div>
+          <h1 id="heading">让好项目，成为好内容<span>。</span></h1>
+          <p id="subheading">
+            从开源灵感到制片交付，在每一个关键节点保留你的判断。
+          </p>
+        </div>
+        <div class="actions">
+          <button id="manual">＋ 手动投喂</button
+          ><button id="scan" class="primary">⌕ 扫描当前模块</button>
+        </div>
+      </section>
+      <section class="stats">
+        <div>
+          <small>工作台项目</small><strong id="stat-total">0</strong
+          ><span>持续积累选题资产</span>
+        </div>
+        <div>
+          <small>高分候选</small><strong id="stat-high">0</strong
+          ><span>综合评分 ≥ 80</span>
+        </div>
+        <div>
+          <small>制作进行中</small><strong id="stat-active">0</strong
+          ><span>剧本审阅与配音准备</span>
+        </div>
+        <div>
+          <small>制片包就绪</small><strong id="stat-ready">0</strong
+          ><span>等待下游渲染接入</span>
+        </div>
+      </section>
+      <div id="key-banner" class="banner" hidden>
+        ◌ DeepSeek
+        尚未配置。雷达可以收集真实项目，智能评分和剧本生成需要在设置中填写密钥。<button
+          id="configure"
+        >
+          前往设置 ↗
+        </button>
+      </div>
+      <section class="toolbar">
+        <div class="tabs">
+          <button class="selected" id="show-board">制作看板</button
+          ><button id="show-jobs">扫描记录</button>
+        </div>
+        <div class="filters">
+          <label><input type="checkbox" id="rejected" /> 显示淘汰项目</label
+          ><input id="search" placeholder="⌕ 搜索项目、标签或爆点" /><button
+            id="refresh"
+            title="刷新"
+          >
+            ↻
+          </button>
+        </div>
+      </section>
+      <div id="job-banner" class="banner" hidden></div>
+      <section id="board" class="board"></section>
+      <section id="jobs" hidden></section>
+      <footer>
+        FLOWRADAR STUDIO <span>把重复交给流程，把判断留给创作者。</span>
+      </footer>
+    </main>
+    <dialog id="modal">
+      <div class="dialog-header">
+        <h2 id="modal-title"></h2>
+        <button id="close-modal" aria-label="关闭">×</button>
+      </div>
+      <div id="modal-content"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>
