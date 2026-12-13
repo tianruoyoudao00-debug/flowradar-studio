@@ -149,3 +149,93 @@ def test_gateway_invalid_output(client,monkeypatch,case):
         return httpx.Response(200,json={'choices':[{'finish_reason':'length' if case=='truncated' else 'stop','message':{'content':None if case=='empty' else 'not JSON'}}]})
     monkeypatch.setattr(ai_engine.httpx,'AsyncClient',lambda **kwargs:real_client(transport=httpx.MockTransport(handle),**kwargs))
     with pytest.raises(ValueError): asyncio.run(ai_engine.complete('return JSON',{}))
+
+def wait_daily(client):
+    import time
+    for _ in range(100):
+        daily=[j for j in client.get('/api/jobs').json() if j['module']=='daily']
+        if daily and daily[0]['state']!='running': return daily[0]
+        time.sleep(.02)
+    raise AssertionError('每日更新任务未完成')
+
+def fake_script_data():
+    body=script()
+    return {'script_json':body['scenes'],'exploration_json':body['exploration'],'titles_json':body['titles'],'qa_warnings_json':[],'status':'scripted'}
+
+def test_daily_round_scans_both_and_only_scripts_high_candidates(client,monkeypatch):
+    calls=[]; written=[]
+    existing=make_project(); db.update(existing['id'],score=99,**fake_script_data())
+    db.insert({'module':'pipeline','full_name':'test/low','url':'','score':79,'score_breakdown':{'value':79}})
+    async def scan(module):
+        calls.append(module)
+        db.insert({'module':module,'full_name':'new/'+module,'url':'','score':85,'score_breakdown':{'value':85}})
+        return {'added':1,'skipped':0,'errors':[]}
+    async def generate(p):
+        written.append(p['full_name']); return fake_script_data()
+    monkeypatch.setattr(scanner,'scan',scan)
+    monkeypatch.setattr(ai_engine,'config',lambda:('test','model'))
+    monkeypatch.setattr(ai_engine,'script',generate)
+    assert client.post('/api/scan-all').status_code==202
+    result=wait_daily(client)
+    assert calls==['pipeline','trending']
+    assert set(written)=={'new/pipeline','new/trending'}
+    assert len(result['report']['scripts'])==2
+    assert db.get(existing['id'])['score']==99
+
+def test_real_scheduler_invokes_daily_round(client,monkeypatch):
+    from datetime import datetime,timedelta,timezone
+    from backend.main import scheduler,daily_scan
+    calls=[]
+    async def scan(module):
+        calls.append(module); return {'added':0,'skipped':0,'errors':[]}
+    monkeypatch.setattr(scanner,'scan',scan)
+    monkeypatch.setattr(ai_engine,'config',lambda:('test','model'))
+    enabled=client.put('/api/settings',json={'schedule_enabled':True,'schedule_hour':9,'auto_script':True,'score_threshold':80})
+    assert enabled.status_code==200 and enabled.json()['next_scan_at'].endswith('+08:00')
+    scheduler.remove_job('daily')
+    scheduler.add_job(daily_scan,'date',run_date=datetime.now(timezone.utc)+timedelta(seconds=.05),id='daily')
+    assert wait_daily(client)['state']=='done'
+    assert calls==['pipeline','trending']
+
+def test_daily_does_not_overwrite_concurrent_manual_edit(client,monkeypatch):
+    p=make_project(); db.update(p['id'],score=90,score_breakdown={'value':90})
+    async def scan(module): return {'added':0,'skipped':0,'errors':[]}
+    async def generate(project):
+        result=fake_script_data(); result['titles_json']=['人工审阅标题']*3
+        db.update(project['id'],**result)
+        return fake_script_data()
+    monkeypatch.setattr(scanner,'scan',scan)
+    monkeypatch.setattr(ai_engine,'config',lambda:('test','model'))
+    monkeypatch.setattr(ai_engine,'script',generate)
+    client.post('/api/scan-all'); wait_daily(client)
+    assert db.get(p['id'])['titles_json']==['人工审阅标题']*3
+
+def test_daily_continues_after_one_scan_fails(client,monkeypatch):
+    calls=[]
+    async def scan(module):
+        calls.append(module)
+        if module=='pipeline': raise RuntimeError('upstream unavailable')
+        return {'added':0,'skipped':0,'errors':[]}
+    monkeypatch.setattr(scanner,'scan',scan)
+    monkeypatch.setattr(ai_engine,'config',lambda:('test','model'))
+    client.post('/api/scan-all'); result=wait_daily(client)
+    assert calls==['pipeline','trending']
+    assert result['report']['errors'][0]['module']=='pipeline'
+
+def test_trending_ignores_navigation_links(client,monkeypatch):
+    import asyncio
+    import httpx
+    html='<h2>Navigation</h2><a href="/sponsors/explore">Sponsors</a><article class="Box-row"><h2><a href="/owner/real-repo">Real repo</a></h2></article>'
+    real_client=httpx.AsyncClient
+    def handle(request):
+        if request.url.host=='github.com': return httpx.Response(200,text=html)
+        return httpx.Response(200,json={'items':[]})
+    def mocked_client(github=False): return real_client(transport=httpx.MockTransport(handle))
+    seen=[]
+    async def repository(name,module,source,channel):
+        seen.append(name); return {'full_name':name}
+    monkeypatch.setattr(scanner,'client',mocked_client)
+    monkeypatch.setattr(scanner,'repository',repository)
+    result=asyncio.run(scanner.scan('trending'))
+    assert seen==['owner/real-repo']
+    assert result['added']==1 and result['errors']==[]

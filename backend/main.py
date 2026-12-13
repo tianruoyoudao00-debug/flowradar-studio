@@ -41,13 +41,74 @@ async def start_scan(module):
     spawn(run_scan(module,jid))
     return {'id':jid,'state':'running'}
 
+def update_job(jid,report,state='running'):
+    with db.connect() as c:
+        c.execute('UPDATE jobs SET state=?,report=?,updated_at=? WHERE id=?',
+            (state,json.dumps(report,ensure_ascii=False),db.now(),jid))
+
+def create_daily_job():
+    with db.connect() as c:
+        if c.execute("SELECT 1 FROM jobs WHERE state='running'").fetchone():
+            raise HTTPException(409,'已有扫描或每日更新任务运行中，请等待完成')
+        jid=uuid.uuid4().hex
+        c.execute('INSERT INTO jobs VALUES (?,?,?,?,?,?)',(jid,'daily','running','{}',db.now(),db.now()))
+    return jid
+
+async def run_daily(jid):
+    report={'phase':'scanning','scans':{},'scripts':[],'errors':[]}
+    s=db.settings(); threshold=s.get('score_threshold',80)
+    try:
+        for module in ('pipeline','trending'):
+            report['current_module']=module
+            update_job(jid,report)
+            try:
+                report['scans'][module]=await scanner.scan(module)
+            except Exception:
+                report['errors'].append({'module':module,'stage':'scan','message':'扫描失败，请检查网络、平台限流与配置'})
+            update_job(jid,report)
+        if s.get('auto_script',True):
+            report['phase']='scripting'
+            if not ai_engine.config()[0]:
+                report['errors'].append({'stage':'script','message':'模型密钥未配置，已跳过自动评分与剧本生成'})
+            else:
+                with db.connect() as c:
+                    candidates=[db.decode(r) for r in c.execute("SELECT * FROM projects WHERE status='candidate' ORDER BY score DESC,id DESC")]
+                for p in candidates:
+                    report['current_project']=p['full_name']
+                    update_job(jid,report)
+                    try:
+                        current=db.get(p['id'])
+                        if current['status']!='candidate' or current['updated_at']!=p['updated_at']: continue
+                        if not p['score_breakdown']:
+                            score_result=await ai_engine.score(p)
+                            current=db.get(p['id'])
+                            if current['status']!='candidate' or current['updated_at']!=p['updated_at']: continue
+                            p=db.update(p['id'],**score_result)
+                        if p['score']<threshold: continue
+                        result=await ai_engine.script(p)
+                        current=db.get(p['id'])
+                        # Do not overwrite a creator's edits while the model was running.
+                        if current['status']!='candidate' or current['updated_at']!=p['updated_at']: continue
+                        db.update(p['id'],**result)
+                        report['scripts'].append({'id':p['id'],'module':p['module'],'name':p['full_name'],'score':p['score'],'qa_warnings':result['qa_warnings_json']})
+                    except Exception:
+                        report['errors'].append({'id':p['id'],'stage':'script','message':'评分或剧本生成失败，可在看板重试'})
+                    update_job(jid,report)
+        report['phase']='done'
+        report.pop('current_project',None); report.pop('current_module',None)
+        update_job(jid,report,'done')
+    except Exception:
+        report['errors'].append({'stage':'daily','message':'每日更新中断，已完成成果保留'})
+        update_job(jid,report,'failed')
+
 async def daily_scan():
-    for module in ('pipeline','trending'):
-        job=await start_scan(module)
-        while True:
-            await asyncio.sleep(2)
-            with db.connect() as c:
-                if c.execute('SELECT state FROM jobs WHERE id=?',(job['id'],)).fetchone()['state']!='running': break
+    # Wait for a manual scan instead of starting a second overlapping sweep.
+    while True:
+        with db.connect() as c:
+            busy=c.execute("SELECT 1 FROM jobs WHERE state='running'").fetchone()
+        if not busy: break
+        await asyncio.sleep(2)
+    await run_daily(create_daily_job())
 
 def schedule():
     scheduler.remove_all_jobs()
@@ -104,6 +165,12 @@ def detail(pid:int): return project(pid)
 
 @app.post('/api/scan/{module}',status_code=202)
 async def scan(module:Module): return await start_scan(module)
+
+@app.post('/api/scan-all',status_code=202)
+async def scan_all():
+    jid=create_daily_job()
+    spawn(run_daily(jid))
+    return {'id':jid,'state':'running'}
 
 @app.get('/api/jobs')
 def jobs():
@@ -250,6 +317,8 @@ class Settings(BaseModel):
     weights_trending:list[int]=Field(default=[35,30,20,15],min_length=4,max_length=4)
     schedule_enabled:bool=False
     schedule_hour:int=Field(default=9,ge=0,le=23)
+    auto_script:bool=True
+    score_threshold:int=Field(default=80,ge=0,le=100)
     scan_limit:int=Field(default=8,ge=1,le=30)
 
 @app.get('/api/settings')
@@ -257,8 +326,10 @@ def settings():
     s=db.settings(); secrets={'deepseek_key','soclaas_key','github_token'}
     safe={k:v for k,v in s.items() if k not in secrets}
     active=ai_engine.connection()
+    daily_job=scheduler.get_job('daily')
     return {**Settings().model_dump(exclude=secrets),**safe,'model':active['model'],
         'base_url':active['base_url'],'ai_configured':bool(active['key']),
+        'next_scan_at':daily_job.next_run_time.isoformat() if daily_job and hasattr(daily_job,'next_run_time') else None,
         'deepseek_configured':bool(s.get('deepseek_key') or ai_engine.environment_key('DEEPSEEK_API_KEY')),
         'soclaas_configured':bool(s.get('soclaas_key') or ai_engine.environment_key('SOCLAAS_API_KEY')),
         'github_configured':bool(s.get('github_token') or os.getenv('GITHUB_TOKEN'))}

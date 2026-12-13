@@ -152,6 +152,19 @@ async function refresh() {
 async function loadSettings() {
   settings = await api("/settings");
   $("#key-banner").hidden = settings.ai_configured;
+  $("#schedule-summary").textContent = settings.schedule_enabled
+    ? `◷ 网页自动更新已开启 · 每天北京时间 ${String(settings.schedule_hour).padStart(2, "0")}:00 扫描两个模块${settings.auto_script ? `，为 ≥${settings.score_threshold} 分项目生成待审剧本` : ""} · 下次：${settings.next_scan_at ? new Date(settings.next_scan_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) : "等待后台安排"}`
+    : "◷ 网页自动更新未开启，可在设置中启用每日扫描与高分项目编剧。";
+}
+function jobReport(j) {
+  const r = j.report;
+  const scans =
+    j.module === "daily" ? Object.entries(r.scans || {}) : [[j.module, r]];
+  const errors = [
+    ...(r.errors || []),
+    ...(j.module === "daily" ? scans.flatMap(([, s]) => s.errors || []) : []),
+  ];
+  return `${scans.map(([m, s]) => `<p class="hint">${m === "pipeline" ? "流水线" : "热门黑马"}：新增 ${s.added || 0} 个，跳过 ${s.skipped || 0} 个</p>`).join("")}${r.current_project ? `<p>正在生成剧本：${esc(r.current_project)}</p>` : ""}${(r.scripts || []).map((p) => `<p class="hint">✓ ${esc(p.name)} · ${p.score} 分 · ${p.qa_warnings.length ? "有质检提醒，待审阅" : "质检通过，待审阅"}</p>`).join("")}${errors.map((e) => `<p class="warning">${esc(typeof e === "string" ? e : e.message || "任务出现问题，请重试")}</p>`).join("")}`;
 }
 async function jobs() {
   jobList = await api("/jobs");
@@ -159,7 +172,7 @@ async function jobs() {
     ? jobList
         .map(
           (j) =>
-            `<div class="job"><b>${esc(j.module)} · ${esc(j.state)}</b><p class="hint">${new Date(j.created_at).toLocaleString()}</p><pre>${esc(JSON.stringify(j.report, null, 2))}</pre></div>`,
+            `<div class="job"><b>${esc({ daily: "双模块每日更新", pipeline: "流水线扫描", trending: "热门黑马扫描" }[j.module] || j.module)} · ${esc({ running: j.report.phase === "scripting" ? "生成剧本中" : "扫描中", done: "已完成", failed: "失败" }[j.state] || j.state)}</b><p class="hint">${new Date(j.created_at).toLocaleString()}</p>${jobReport(j)}</div>`,
         )
         .join("")
     : '<div class="empty">还没有扫描记录。开始扫描后，可在这里查看真实抓取结果与失败原因。</div>';
@@ -167,7 +180,9 @@ async function jobs() {
   $("#job-banner").hidden = !active;
   if (active)
     $("#job-banner").textContent =
-      "◌ 雷达正在抓取仓库、验证视频热度并尝试评分，完成后自动刷新。";
+      active.report.phase === "scripting"
+        ? `◌ 正在为高分候选生成剧本：${active.report.current_project || "准备中"}，结果将自动进入待审看板。`
+        : "◌ 雷达正在抓取仓库、验证视频热度并评分，看板会自动更新。";
   $("#scan").disabled = !!active;
 }
 async function switchModule(m) {
@@ -248,6 +263,14 @@ async function showSettings() {
   };
   $("#provider").onchange = () => updateProvider(true);
   updateProvider();
+  $("#schedule-enabled").nextSibling.textContent =
+    " 启用网页后台每日更新（关闭网页后仍运行，需要后台服务保持运行）";
+  $("#schedule-enabled")
+    .closest("label")
+    .insertAdjacentHTML(
+      "afterend",
+      `<p class="hint">每天自动扫描流水线和热门黑马两个模块；候选历史去重，已审阅项目不会被覆盖。结果保存在本机看板与扫描记录中。</p><label class="hint"><input id="auto-script" type="checkbox" ${settings.auto_script ? "checked" : ""}> 扫描后自动为高分新候选生成剧本</label><label class="field">自动编剧最低分<input id="score-threshold" type="number" min="0" max="100" value="${settings.score_threshold}"></label>`,
+    );
   bind("#save-settings", async () => {
     const body = {
       provider: $("#provider").value,
@@ -261,6 +284,8 @@ async function showSettings() {
       scan_limit: Number($("#scan-limit").value),
       schedule_hour: Number($("#schedule-hour").value),
       schedule_enabled: $("#schedule-enabled").checked,
+      auto_script: $("#auto-script").checked,
+      score_threshold: Number($("#score-threshold").value),
     };
     if ($("#deepseek-key").value || $("#clear-deepseek").checked)
       body[body.provider === "soclaas" ? "soclaas_key" : "deepseek_key"] = $(
@@ -279,6 +304,7 @@ async function showSettings() {
   });
 }
 bind("#settings", showSettings);
+bind("#schedule-open", showSettings);
 bind("#configure", showSettings);
 function edit(p) {
   modal(
@@ -436,9 +462,16 @@ setInterval(async () => {
   try {
     const had = jobList.some((j) => j.state === "running");
     await jobs();
-    if (had && !jobList.some((j) => j.state === "running")) {
+    const active = jobList.some((j) => j.state === "running");
+    if (
+      (had || active) &&
+      !$("#modal").open &&
+      ![...document.querySelectorAll("audio")].some((a) => !a.paused)
+    )
       await refresh();
-      toast("扫描已结束，可查看扫描记录");
+    if (had && !jobList.some((j) => j.state === "running")) {
+      await loadSettings();
+      toast("更新已完成，可查看待审看板与扫描记录");
     }
   } catch {}
 }, 5000);

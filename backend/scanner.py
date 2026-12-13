@@ -106,7 +106,10 @@ async def scan(module):
                 try:
                     async with client() as web:
                         r=await web.get('https://github.com/trending',params={'since':since}); r.raise_for_status()
-                    names += [(n,'Trending '+since) for n in re.findall(r'<h2[^>]*>.*?href="/([^" ]+/[^" ]+)"',r.text,re.S)]
+                    for article in re.findall(r'<article\b[^>]*>(.*?)</article>',r.text,re.S):
+                        heading=re.search(r'<h2\b[^>]*>(.*?)</h2>',article,re.S)
+                        match=re.search(r'href="/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)"',heading.group(1)) if heading else None
+                        if match: names.append((match.group(1),'Trending '+since))
                 except Exception: errors.append('Trending '+since+' 抓取失败')
             date=(datetime.now(timezone.utc)-timedelta(days=30)).date().isoformat()
             queries=['created:>'+date+' stars:>200 archived:false']
