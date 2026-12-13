@@ -75,6 +75,7 @@ def test_same_origin_guard(client):
 
 def test_missing_key(client,monkeypatch):
     monkeypatch.delenv('DEEPSEEK_API_KEY',raising=False)
+    monkeypatch.setattr(ai_engine,'environment_key',lambda name:'')
     p=make_project()
     r=client.post(f"/api/projects/{p['id']}/script")
     assert r.status_code==400 and 'DeepSeek' in r.json()['detail']
@@ -104,3 +105,47 @@ def test_scene_tracks_require_complete_set(client):
     m=json.loads(z.read('package.json'))
     assert m['sentence_timing'][-1]['end_seconds']==8
     assert all(not t['requires_manual_alignment'] for t in m['sentence_timing'])
+
+def test_soclaas_key_isolated_and_redacted(client,monkeypatch):
+    monkeypatch.setattr(ai_engine,'environment_key',lambda name:'school-environment-secret' if name=='SOCLAAS_API_KEY' else '')
+    db.save_settings({'provider':'soclaas','model':'deepseek-v4.1-flash','deepseek_key':'official-secret'})
+    c=ai_engine.connection()
+    assert c['key']=='school-environment-secret'
+    assert c['base_url']=='https://soclaas-api.comp.nus.edu.sg/v1'
+    response=client.get('/api/settings')
+    assert response.json()['ai_configured']
+    assert 'school-environment-secret' not in response.text
+    assert 'official-secret' not in response.text
+    response=client.put('/api/settings',json={'provider':'soclaas','model':'qwen4:35b','soclaas_key':'school-saved-secret'})
+    assert response.status_code==200 and 'school-saved-secret' not in response.text
+    assert ai_engine.connection()['key']=='school-saved-secret'
+    assert client.put('/api/settings',json={'provider':'deepseek'}).json()['model']=='deepseek-chat'
+    assert client.put('/api/settings',json={'provider':'soclaas'}).json()['model']=='deepseek-v4.1-flash'
+
+@pytest.mark.parametrize('provider',['deepseek','soclaas'])
+def test_provider_routing(client,monkeypatch,provider):
+    import asyncio
+    import httpx
+    db.save_settings({'provider':provider,'model':'test-model','deepseek_key':'official-secret','soclaas_key':'school-secret'})
+    real_client=httpx.AsyncClient
+    def handle(request):
+        assert str(request.url)==ai_engine.PROVIDERS[provider]['base_url']+'/chat/completions'
+        assert request.headers['authorization']=='Bearer '+('school-secret' if provider=='soclaas' else 'official-secret')
+        payload=json.loads(request.content)
+        assert payload['model']=='test-model'
+        assert payload['response_format']=={'type':'json_object'}
+        return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{'content':'{"ok":true}'}}]})
+    monkeypatch.setattr(ai_engine.httpx,'AsyncClient',lambda **kwargs:real_client(transport=httpx.MockTransport(handle),**kwargs))
+    assert asyncio.run(ai_engine.complete('return JSON',{'text':'中文正常'}))=={'ok':True}
+
+@pytest.mark.parametrize('case',['html','empty','truncated','invalid_json'])
+def test_gateway_invalid_output(client,monkeypatch,case):
+    import asyncio
+    import httpx
+    db.save_settings({'provider':'soclaas','soclaas_key':'school-secret'})
+    real_client=httpx.AsyncClient
+    def handle(request):
+        if case=='html': return httpx.Response(200,text='<html>portal</html>',headers={'content-type':'text/html'})
+        return httpx.Response(200,json={'choices':[{'finish_reason':'length' if case=='truncated' else 'stop','message':{'content':None if case=='empty' else 'not JSON'}}]})
+    monkeypatch.setattr(ai_engine.httpx,'AsyncClient',lambda **kwargs:real_client(transport=httpx.MockTransport(handle),**kwargs))
+    with pytest.raises(ValueError): asyncio.run(ai_engine.complete('return JSON',{}))

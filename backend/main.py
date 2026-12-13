@@ -240,9 +240,11 @@ def transition(pid:int,body:Transition):
     return db.update(pid,**fields)
 
 class Settings(BaseModel):
+    provider:Literal['deepseek','soclaas']='deepseek'
     deepseek_key:str|None=None
+    soclaas_key:str|None=None
     github_token:str|None=None
-    model:str=Field(default='deepseek-chat',min_length=1,max_length=100)
+    model:str|None=Field(default=None,min_length=1,max_length=100)
     pipeline_queries:list[str]=Field(default_factory=list,max_length=12)
     weights_pipeline:list[int]=Field(default=[35,25,25,15],min_length=4,max_length=4)
     weights_trending:list[int]=Field(default=[35,30,20,15],min_length=4,max_length=4)
@@ -252,12 +254,20 @@ class Settings(BaseModel):
 
 @app.get('/api/settings')
 def settings():
-    s=db.settings(); safe={k:v for k,v in s.items() if k not in ('deepseek_key','github_token')}
-    return {**Settings().model_dump(exclude={'deepseek_key','github_token'}),**safe,'deepseek_configured':bool(ai_engine.config()[0]),'github_configured':bool(s.get('github_token') or os.getenv('GITHUB_TOKEN'))}
+    s=db.settings(); secrets={'deepseek_key','soclaas_key','github_token'}
+    safe={k:v for k,v in s.items() if k not in secrets}
+    active=ai_engine.connection()
+    return {**Settings().model_dump(exclude=secrets),**safe,'model':active['model'],
+        'base_url':active['base_url'],'ai_configured':bool(active['key']),
+        'deepseek_configured':bool(s.get('deepseek_key') or ai_engine.environment_key('DEEPSEEK_API_KEY')),
+        'soclaas_configured':bool(s.get('soclaas_key') or ai_engine.environment_key('SOCLAAS_API_KEY')),
+        'github_configured':bool(s.get('github_token') or os.getenv('GITHUB_TOKEN'))}
 
 @app.put('/api/settings')
 def save_settings(body:Settings):
     data=body.model_dump(exclude_none=True)
+    if not body.model and body.provider!=db.settings().get('provider','deepseek'):
+        data['model']=ai_engine.PROVIDERS[body.provider]['model']
     for key in ('weights_pipeline','weights_trending'):
         if sum(data[key])!=100 or min(data[key])<0: raise ValueError('四项权重必须为非负整数且总和为一百')
     db.save_settings(data); schedule(); return settings()

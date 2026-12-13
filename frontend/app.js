@@ -151,7 +151,7 @@ async function refresh() {
 }
 async function loadSettings() {
   settings = await api("/settings");
-  $("#key-banner").hidden = settings.deepseek_configured;
+  $("#key-banner").hidden = settings.ai_configured;
 }
 async function jobs() {
   jobList = await api("/jobs");
@@ -225,12 +225,32 @@ bind("#manual", async () => {
 });
 async function showSettings() {
   await loadSettings();
+  const providerFields = `<label class="field">模型服务<select id="provider"><option value="deepseek" ${settings.provider === "deepseek" ? "selected" : ""}>DeepSeek 官方</option><option value="soclaas" ${settings.provider === "soclaas" ? "selected" : ""}>NUS SoCLaaS 学校网关</option></select></label><p class="hint">SoCLaaS 可直接读取本机 SOCLAAS_API_KEY 用户环境变量，无需复制密钥。切换服务会选用该服务默认模型；也可填写 qwen4:35b 等可用模型名称。</p>`;
   modal(
     "工作台设置",
     `<p class="hint">密钥仅保存在本机数据库，读取接口不返回密钥。留空保持现有密钥；勾选清除后移除本机保存值。环境变量另行管理。</p><label class="field">DeepSeek API Key ${settings.deepseek_configured ? "（已配置）" : ""}<input id="deepseek-key" type="password" autocomplete="new-password" placeholder="sk-…"></label><label class="hint"><input type="checkbox" id="clear-deepseek"> 清除已保存的 DeepSeek 密钥</label><label class="field">模型名称<input id="model" value="${esc(settings.model)}"></label><label class="field">GitHub Token ${settings.github_configured ? "（已配置）" : ""}<input id="github-key" type="password" autocomplete="new-password" placeholder="可选，提高仓库抓取额度"></label><label class="hint"><input type="checkbox" id="clear-github"> 清除已保存的 GitHub Token</label><label class="field">流水线检索公式（每行一条，留空使用默认检索词）<textarea id="queries">${esc(settings.pipeline_queries.join("\n"))}</textarea></label><div class="inline"><label class="field">流水线四项权重，逗号分隔<input id="wp" value="${settings.weights_pipeline.join(",")}"></label><label class="field">黑马四项权重，逗号分隔<input id="wt" value="${settings.weights_trending.join(",")}"></label></div><p class="hint">流水线：闭环 / 部署 / 变现 / 视频；黑马：痛点 / 平替 / 画面 / 视频。各组总和为一百。</p><div class="inline"><label class="field">每次最多新增项目<input id="scan-limit" type="number" min="1" max="30" value="${settings.scan_limit}"></label><label class="field">每日扫描时间（北京时间，小时）<input id="schedule-hour" type="number" min="0" max="23" value="${settings.schedule_hour}"></label></div><label class="hint"><input id="schedule-enabled" type="checkbox" ${settings.schedule_enabled ? "checked" : ""}> 启用每日扫描（需要本机服务持续运行）</label><div class="form-actions"><button class="primary" id="save-settings">保存设置</button></div>`,
   );
+  $("#modal-content").insertAdjacentHTML("afterbegin", providerFields);
+  const keyLabel = $("#deepseek-key").closest("label");
+  const keyLabelText = keyLabel.firstChild;
+  const clearLabelText = $("#clear-deepseek").nextSibling;
+  const updateProvider = (resetModel = false) => {
+    const school = $("#provider").value === "soclaas";
+    const configured = school
+      ? settings.soclaas_configured
+      : settings.deepseek_configured;
+    keyLabelText.textContent = `${school ? "SoCLaaS" : "DeepSeek"} API Key${configured ? "（已配置，可留空）" : ""}`;
+    clearLabelText.textContent = ` 清除已保存的 ${school ? "SoCLaaS" : "DeepSeek"} 密钥`;
+    $("#deepseek-key").value = "";
+    $("#clear-deepseek").checked = false;
+    if (resetModel)
+      $("#model").value = school ? "deepseek-v4.1-flash" : "deepseek-chat";
+  };
+  $("#provider").onchange = () => updateProvider(true);
+  updateProvider();
   bind("#save-settings", async () => {
     const body = {
+      provider: $("#provider").value,
       model: $("#model").value,
       pipeline_queries: $("#queries")
         .value.split("\n")
@@ -243,7 +263,9 @@ async function showSettings() {
       schedule_enabled: $("#schedule-enabled").checked,
     };
     if ($("#deepseek-key").value || $("#clear-deepseek").checked)
-      body.deepseek_key = $("#clear-deepseek").checked
+      body[body.provider === "soclaas" ? "soclaas_key" : "deepseek_key"] = $(
+        "#clear-deepseek",
+      ).checked
         ? ""
         : $("#deepseek-key").value;
     if ($("#github-key").value || $("#clear-github").checked)
@@ -332,7 +354,11 @@ function upload(p) {
       f.append("scene_index", $("#audio-scene").value);
     const saved = await api(`/projects/${p.id}/audio`, "POST", f);
     $("#modal").close();
-    toast(saved.status === "audio_ready" ? "配音已就绪" : `已保存 ${saved.audio_json.length} 段配音，请继续补齐其余分镜`);
+    toast(
+      saved.status === "audio_ready"
+        ? "配音已就绪"
+        : `已保存 ${saved.audio_json.length} 段配音，请继续补齐其余分镜`,
+    );
     await refresh();
   });
 }
