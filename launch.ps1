@@ -1,3 +1,4 @@
+param([switch]$NoBrowser)
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
 $port = 8765
@@ -17,7 +18,7 @@ try {
         for ($attempt = 0; $attempt -lt 40; $attempt++) { if (Test-Studio) { break }; Start-Sleep -Milliseconds 500 }
         if (-not (Test-Studio)) { throw 'Studio failed to start. See workspace\server-error.log. Port 8765 may be occupied.' }
     }
-    Start-Process $webUrl
+    if (-not $NoBrowser) { Start-Process $webUrl }
 } catch {
     Add-Type -AssemblyName PresentationFramework
     [System.Windows.MessageBox]::Show($_.Exception.Message, 'FlowRadar Studio') | Out-Null
