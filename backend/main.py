@@ -321,6 +321,19 @@ class Settings(BaseModel):
     score_threshold:int=Field(default=80,ge=0,le=100)
     scan_limit:int=Field(default=8,ge=1,le=30)
 
+class ModelListRequest(BaseModel):
+    provider:Literal['deepseek','soclaas']
+    api_key:str|None=Field(default=None,max_length=4096)
+
+@app.get('/api/models')
+async def models(provider:Literal['deepseek','soclaas']|None=None):
+    return await ai_engine.available_models(provider)
+
+@app.post('/api/models')
+async def preview_models(body:ModelListRequest):
+    # Preview a newly entered key without saving it or placing it in a URL.
+    return await ai_engine.available_models(body.provider,body.api_key)
+
 @app.get('/api/settings')
 def settings():
     s=db.settings(); secrets={'deepseek_key','soclaas_key','github_token'}

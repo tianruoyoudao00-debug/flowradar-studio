@@ -239,3 +239,62 @@ def test_trending_ignores_navigation_links(client,monkeypatch):
     result=asyncio.run(scanner.scan('trending'))
     assert seen==['owner/real-repo']
     assert result['added']==1 and result['errors']==[]
+
+def mock_model_service(monkeypatch,handler):
+    import httpx
+    real_client=httpx.AsyncClient
+    monkeypatch.setattr(ai_engine.httpx,'AsyncClient',lambda **kwargs:real_client(transport=httpx.MockTransport(handler),**kwargs))
+
+def test_available_models_filters_and_redacts(client,monkeypatch):
+    import httpx
+    db.save_settings({'provider':'soclaas','soclaas_key':'school-secret','deepseek_key':'official-secret','model':'qwen4:35b'})
+    def handle(request):
+        assert str(request.url)=='https://soclaas-api.comp.nus.edu.sg/v1/models'
+        assert request.headers['authorization']=='Bearer school-secret'
+        return httpx.Response(200,json={'data':[
+            {'id':'qwen4:35b','context_window':1048576,'soclaas':{'display_name':'Qwen 4','capabilities':['chat']}},
+            {'id':'whisper','soclaas':{'capabilities':['audio-transcription']}},
+            {'id':'image','soclaas':{'capabilities':['image']}},
+            {'id':'reranker','soclaas':{'capabilities':['rerank']}},
+            {'id':'embedding','soclaas':{'capabilities':['embedding']}},
+            {'id':'unknown'}, {'id':'','soclaas':{'capabilities':['chat']}}
+        ],'secret':'school-secret'})
+    mock_model_service(monkeypatch,handle)
+    response=client.get('/api/models')
+    assert response.status_code==200
+    assert response.json()=={'provider':'soclaas','models':[{'id':'qwen4:35b','name':'Qwen 4','context_window':1048576}]}
+    assert 'secret' not in response.text
+    assert client.get('/api/settings').json()['model']=='qwen4:35b'
+
+def test_unsaved_model_key_preview_isolated(client,monkeypatch):
+    import httpx
+    db.save_settings({'provider':'soclaas','soclaas_key':'saved-school-key','deepseek_key':'saved-official-key','model':'deepseek-v4.1-flash'})
+    def handle(request):
+        assert str(request.url)=='https://api.deepseek.com/models'
+        assert request.headers['authorization']=='Bearer preview-key'
+        return httpx.Response(200,json={'data':[{'id':'deepseek-chat'}]})
+    mock_model_service(monkeypatch,handle)
+    response=client.post('/api/models',json={'provider':'deepseek','api_key':'preview-key'})
+    assert response.status_code==200
+    assert response.json()['models'][0]['id']=='deepseek-chat'
+    assert db.settings()['provider']=='soclaas'
+    assert db.settings()['deepseek_key']=='saved-official-key'
+    assert 'preview-key' not in str(db.settings())
+
+@pytest.mark.parametrize('case,status',[('html',400),('malformed',400),('empty',400),('denied',502)])
+def test_model_list_failures_clear_errors(client,monkeypatch,case,status):
+    import httpx
+    db.save_settings({'provider':'soclaas','soclaas_key':'school-secret'})
+    def handle(request):
+        if case=='html': return httpx.Response(200,text='<html>portal</html>')
+        if case=='malformed': return httpx.Response(200,json={'data':{}})
+        if case=='denied': return httpx.Response(401,json={'error':'invalid Project'})
+        return httpx.Response(200,json={'data':[]})
+    mock_model_service(monkeypatch,handle)
+    r=client.get('/api/models')
+    assert r.status_code==status and 'school-secret' not in r.text
+
+def test_models_missing_key_and_invalid_provider(client,monkeypatch):
+    monkeypatch.setattr(ai_engine,'environment_key',lambda name:'')
+    assert client.get('/api/models?provider=soclaas').status_code==400
+    assert client.get('/api/models?provider=untrusted').status_code==422

@@ -30,14 +30,45 @@ def environment_key(name):
             pass
     return value
 
-def connection():
+def connection(provider=None, key_override=None):
     s = db.settings()
-    provider = s.get('provider', 'deepseek')
+    active_provider = s.get('provider', 'deepseek')
+    provider = provider or active_provider
     spec = PROVIDERS[provider]
     secret_field = 'soclaas_key' if provider == 'soclaas' else 'deepseek_key'
-    return {'provider': provider, 'base_url': spec['base_url'],
-            'key': s.get(secret_field) or environment_key(spec['env']),
-            'model': s.get('model') or (os.getenv('DEEPSEEK_MODEL') if provider == 'deepseek' else None) or spec['model']}
+    key = (s.get(secret_field) if key_override is None else key_override) or environment_key(spec['env'])
+    return {'provider': provider, 'base_url': spec['base_url'], 'key': key,
+            'model': (s.get('model') if provider == active_provider else None) or (os.getenv('DEEPSEEK_MODEL') if provider == 'deepseek' else None) or spec['model']}
+
+async def available_models(provider=None, key_override=None):
+    c = connection(provider, key_override)
+    if not c['key']:
+        raise ValueError('所选服务尚未配置密钥，请填写后刷新模型列表。')
+    async with httpx.AsyncClient(timeout=25) as client:
+        response = await client.get(c['base_url']+'/models', headers={'Authorization': 'Bearer '+c['key']})
+        response.raise_for_status()
+        if 'application/json' not in response.headers.get('content-type', '').lower():
+            raise ValueError('模型列表接口返回的不是 JSON，请稍后重试。')
+        try:
+            data = response.json()['data']
+        except (ValueError, KeyError, TypeError):
+            raise ValueError('模型列表格式异常，请稍后重试。') from None
+    if not isinstance(data, list):
+        raise ValueError('模型列表格式异常，请稍后重试。')
+    models = {}
+    for entry in data:
+        if not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not entry['id'].strip(): continue
+        metadata = entry.get('soclaas') or {}
+        if not isinstance(metadata, dict): continue
+        capabilities = metadata.get('capabilities', entry.get('capabilities'))
+        if c['provider'] == 'soclaas' and (not isinstance(capabilities,list) or 'chat' not in capabilities): continue
+        if capabilities is not None and (not isinstance(capabilities,list) or 'chat' not in capabilities): continue
+        context = entry.get('context_window') or entry.get('context_length')
+        models[entry['id']] = {'id': entry['id'], 'name': str(metadata.get('display_name') or entry['id']),
+            'context_window': context if type(context) is int and context > 0 else None}
+    if not models:
+        raise ValueError('当前密钥下未找到可用的聊天模型。')
+    return {'provider': c['provider'], 'models': sorted(models.values(), key=lambda m:(m['name'].casefold(),m['id']))}
 
 def config():
     c = connection()
