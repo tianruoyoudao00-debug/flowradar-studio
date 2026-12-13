@@ -55,9 +55,11 @@ async def heat(readme,name):
                     if body.get('code')!=0: raise ValueError('平台未返回可用数据')
                     d=body['data']; result['videos'].append({'url':link,'title':d['title'],'views':d['stat']['view'],'likes':d['stat']['like'],'favorites':d['stat']['favorite']})
                 elif 'youtu' in link:
-                    r=await c.get(link); r.raise_for_status()
-                    match=re.search(r'"viewCount"\s*:\s*"(\d+)"',r.text)
-                    if match: result['videos'].append({'url':link,'views':int(match.group(1))})
+                    content,_=await fetch_public(link)
+                    page=content.decode('utf-8',errors='replace')
+                    match=re.search(r'"viewCount"\s*:\s*"(\d+)"',page)
+                    title=re.search(r'<title>(.*?)</title>',page,re.S)
+                    if match: result['videos'].append({'url':link,'views':int(match.group(1)),'title':title.group(1) if title else ''})
                     else: result['errors'].append('YouTube 未公开可解析的播放量')
             except Exception:
                 result['errors'].append('直链热度暂不可用：'+link)

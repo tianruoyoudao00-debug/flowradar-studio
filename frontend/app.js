@@ -330,9 +330,9 @@ function upload(p) {
     f.append("file", file);
     if ($("#audio-scene").value !== "")
       f.append("scene_index", $("#audio-scene").value);
-    await api(`/projects/${p.id}/audio`, "POST", f);
+    const saved = await api(`/projects/${p.id}/audio`, "POST", f);
     $("#modal").close();
-    toast("配音已就绪");
+    toast(saved.status === "audio_ready" ? "配音已就绪" : `已保存 ${saved.audio_json.length} 段配音，请继续补齐其余分镜`);
     await refresh();
   });
 }
